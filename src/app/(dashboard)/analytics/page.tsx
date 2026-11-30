@@ -16,9 +16,43 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import { computeAnalytics, downloadCsvFile } from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 import { formatMinutesReadable } from '@/lib/timer';
 import { formatINR } from '@/lib/utils';
+
+interface AnalyticsPayload {
+  summary: {
+    todayRevenue: number;
+    weeklyRevenue: number;
+    monthlyRevenue: number;
+    totalRevenue: number;
+    pendingPaymentsCount: number;
+    pendingPaymentsAmount: number;
+    totalSessions: number;
+    totalGamingHours: number;
+    avgSessionDurationMinutes: number;
+    mostPopularGame: string;
+    mostProfitableStation: string;
+  };
+  dailySeries: Array<{ label: string; revenue: number }>;
+  weeklySeries: Array<{ label: string; revenue: number }>;
+  monthlySeries: Array<{ label: string; revenue: number }>;
+  revenueByCategory: Array<{
+    categoryId: string;
+    categoryName: string;
+    revenue: number;
+    sessions: number;
+  }>;
+  revenueByStation: Array<{
+    stationId: string;
+    stationName: string;
+    categoryName: string;
+    sessions: number;
+    hours: number;
+    revenue: number;
+  }>;
+  peakHours: Array<{ label: string; sessions: number }>;
+}
 
 export default function AnalyticsPage() {
   const { data } = useGameZone();
@@ -26,11 +60,18 @@ export default function AnalyticsPage() {
   const [from, setFrom] = React.useState('');
   const [to, setTo] = React.useState('');
   const [trendMode, setTrendMode] = React.useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [analytics, setAnalytics] = React.useState<AnalyticsPayload | null>(null);
 
-  const analytics = React.useMemo(() => {
-    void data;
-    return computeAnalytics(preset, from || undefined, to || undefined);
-  }, [data, preset, from, to]);
+  React.useEffect(() => {
+    const sp = new URLSearchParams({ preset });
+    if (from) sp.set('from', from);
+    if (to) sp.set('to', to);
+    apiFetch<AnalyticsPayload>(`/api/analytics?${sp.toString()}`).then(setAnalytics);
+  }, [preset, from, to, data.serverNow]);
+
+  if (!analytics) {
+    return <div className="p-6 text-xs text-[#707973]">Loading analytics...</div>;
+  }
 
   const trendData =
     trendMode === 'daily'
@@ -50,7 +91,7 @@ export default function AnalyticsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-[#1E2420]">
-            Revenue & analytics
+            Revenue &amp; analytics
           </h1>
           <p className="text-sm text-[#525B55] mt-1">
             Collected payments in IST — pending dues are tracked separately
@@ -85,13 +126,11 @@ export default function AnalyticsPage() {
               />
             </>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => downloadCsvFile('revenue')}
-          >
-            <Download className="h-4 w-4 text-[#707973]" strokeWidth={1.5} /> Export CSV
-          </Button>
+          <a href="/api/exports?type=revenue">
+            <Button size="sm" variant="outline">
+              <Download className="h-4 w-4 text-[#707973]" strokeWidth={1.5} /> Export CSV
+            </Button>
+          </a>
         </div>
       </div>
 

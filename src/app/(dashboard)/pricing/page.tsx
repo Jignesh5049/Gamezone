@@ -8,52 +8,59 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { FieldLabel, Input, Select } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import {
-  createPricingRule,
-  deletePricingRule,
-  listPricingRules,
-  updatePricingRule,
-} from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 import { calculateRentalAmount } from '@/lib/timer';
-import { formatINR } from '@/lib/utils';
+import { formatINR, sanitizeNumberInput } from '@/lib/utils';
 import type { BillingMode, PricingRule } from '@/lib/types';
 
 export default function PricingPage() {
   const { data, refresh, notify } = useGameZone();
-  const [tick, setTick] = React.useState(0);
-  const rules = React.useMemo(() => {
-    void data;
-    void tick;
-    return listPricingRules();
-  }, [data, tick]);
-
+  const [rules, setRules] = React.useState<PricingRule[]>([]);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<PricingRule | null>(null);
   const [categoryId, setCategoryId] = React.useState(data.categories[0]?.id || '');
   const [stationId, setStationId] = React.useState('');
   const [name, setName] = React.useState('');
-  const [rate30, setRate30] = React.useState(100);
-  const [rate60, setRate60] = React.useState(200);
+  const [rate30Str, setRate30Str] = React.useState('100');
+  const [rate60Str, setRate60Str] = React.useState('200');
   const [billingMode, setBillingMode] = React.useState<BillingMode>('fixed');
   const [increment, setIncrement] = React.useState<15 | 30 | 60>(30);
   const [offerLabel, setOfferLabel] = React.useState('');
-  const [offerPct, setOfferPct] = React.useState(0);
+  const [offerPctStr, setOfferPctStr] = React.useState('');
 
-  const [simRuleId, setSimRuleId] = React.useState(() => rules[0]?.id || '');
-  const [simMinutes, setSimMinutes] = React.useState(75);
+  const [simRuleId, setSimRuleId] = React.useState('');
+  const [simMinutesStr, setSimMinutesStr] = React.useState('75');
   const [simMode, setSimMode] = React.useState<BillingMode>('pay_as_you_play');
+
+  const loadRules = React.useCallback(async () => {
+    const res = await apiFetch<{ rules: PricingRule[] }>('/api/pricing');
+    setRules(res.rules);
+    setSimRuleId((prev) => prev || res.rules[0]?.id || '');
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    apiFetch<{ rules: PricingRule[] }>('/api/pricing').then((res) => {
+      if (!active) return;
+      setRules(res.rules);
+      setSimRuleId((prev) => prev || res.rules[0]?.id || '');
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const openAdd = () => {
     setEditing(null);
     setCategoryId(data.categories[0]?.id || '');
     setStationId('');
     setName('');
-    setRate30(100);
-    setRate60(200);
+    setRate30Str('100');
+    setRate60Str('200');
     setBillingMode('fixed');
     setIncrement(30);
     setOfferLabel('');
-    setOfferPct(0);
+    setOfferPctStr('');
     setModalOpen(true);
   };
 
@@ -62,56 +69,71 @@ export default function PricingPage() {
     setCategoryId(r.category_id);
     setStationId(r.station_id || '');
     setName(r.name);
-    setRate30(r.rate_30min);
-    setRate60(r.rate_60min);
+    setRate30Str(String(r.rate_30min));
+    setRate60Str(String(r.rate_60min));
     setBillingMode(r.default_billing_mode);
     setIncrement(r.billing_increment_minutes);
     setOfferLabel(r.offer_label || '');
-    setOfferPct(r.offer_discount_percent);
+    setOfferPctStr(r.offer_discount_percent > 0 ? String(r.offer_discount_percent) : '');
     setModalOpen(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = editing
-      ? updatePricingRule(editing.id, {
-          name,
-          rate30Min: Number(rate30),
-          rate60Min: Number(rate60),
-          defaultBillingMode: billingMode,
-          billingIncrementMinutes: increment,
-          offerLabel: offerLabel || null,
-          offerDiscountPercent: Number(offerPct) || 0,
-        })
-      : createPricingRule({
-          categoryId,
-          stationId: stationId || null,
-          name,
-          rate30Min: Number(rate30),
-          rate60Min: Number(rate60),
-          defaultBillingMode: billingMode,
-          billingIncrementMinutes: increment,
-          offerLabel: offerLabel || null,
-          offerDiscountPercent: Number(offerPct) || 0,
+    try {
+      const rate30 = Number(rate30Str) || 0;
+      const rate60 = Number(rate60Str) || 0;
+      const offerPct = Number(offerPctStr) || 0;
+      if (editing) {
+        await apiFetch(`/api/pricing/${editing.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name,
+            rate30Min: rate30,
+            rate60Min: rate60,
+            defaultBillingMode: billingMode,
+            billingIncrementMinutes: increment,
+            offerLabel: offerLabel || null,
+            offerDiscountPercent: offerPct,
+          }),
         });
-
-    if (!res.ok) {
-      notify(res.error || 'Could not save pricing rule', 'error');
-      return;
+      } else {
+        await apiFetch('/api/pricing', {
+          method: 'POST',
+          body: JSON.stringify({
+            categoryId,
+            stationId: stationId || null,
+            name,
+            rate30Min: rate30,
+            rate60Min: rate60,
+            defaultBillingMode: billingMode,
+            billingIncrementMinutes: increment,
+            offerLabel: offerLabel || null,
+            offerDiscountPercent: offerPct,
+          }),
+        });
+      }
+      notify(editing ? 'Pricing updated' : 'Pricing rule created', 'success');
+      setModalOpen(false);
+      await loadRules();
+      await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not save pricing rule', 'error');
     }
-    notify(editing ? 'Pricing updated' : 'Pricing rule created', 'success');
-    setModalOpen(false);
-    setTick((t) => t + 1);
-    await refresh();
   };
 
   const handleDelete = async (r: PricingRule) => {
-    deletePricingRule(r.id);
-    notify(`Deleted "${r.name}"`, 'info');
-    setTick((t) => t + 1);
-    await refresh();
+    try {
+      await apiFetch(`/api/pricing/${r.id}`, { method: 'DELETE' });
+      notify(`Deleted "${r.name}"`, 'info');
+      await loadRules();
+      await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete rule', 'error');
+    }
   };
 
+  const simMinutes = Math.max(0, Number(simMinutesStr) || 0);
   const simRule = rules.find((r) => r.id === simRuleId) || rules[0];
   const simResult = simRule
     ? calculateRentalAmount({
@@ -219,9 +241,7 @@ export default function PricingPage() {
           <div className="flex items-center gap-3 border-b border-[#1E2420]/8 pb-4">
             <Calculator className="h-4 w-4 text-[#707973] shrink-0" strokeWidth={1.5} />
             <div>
-              <h3 className="text-sm font-medium text-[#1E2420]">
-                Bill simulator
-              </h3>
+              <h3 className="text-sm font-medium text-[#1E2420]">Bill simulator</h3>
               <p className="text-xs text-[#707973] mt-0.5">
                 Preview increment rounding and offer discounts
               </p>
@@ -248,8 +268,9 @@ export default function PricingPage() {
                 <Input
                   type="number"
                   min={1}
-                  value={simMinutes}
-                  onChange={(e) => setSimMinutes(Number(e.target.value))}
+                  placeholder="60"
+                  value={simMinutesStr}
+                  onChange={(e) => setSimMinutesStr(sanitizeNumberInput(e.target.value))}
                 />
               </div>
               <div>
@@ -348,8 +369,9 @@ export default function PricingPage() {
                 type="number"
                 min={0}
                 required
-                value={rate30}
-                onChange={(e) => setRate30(Number(e.target.value))}
+                placeholder="0"
+                value={rate30Str}
+                onChange={(e) => setRate30Str(sanitizeNumberInput(e.target.value))}
               />
             </div>
             <div>
@@ -358,8 +380,9 @@ export default function PricingPage() {
                 type="number"
                 min={0}
                 required
-                value={rate60}
-                onChange={(e) => setRate60(Number(e.target.value))}
+                placeholder="0"
+                value={rate60Str}
+                onChange={(e) => setRate60Str(sanitizeNumberInput(e.target.value))}
               />
             </div>
           </div>
@@ -403,8 +426,9 @@ export default function PricingPage() {
                 type="number"
                 min={0}
                 max={100}
-                value={offerPct}
-                onChange={(e) => setOfferPct(Number(e.target.value))}
+                placeholder="0"
+                value={offerPctStr}
+                onChange={(e) => setOfferPctStr(sanitizeNumberInput(e.target.value))}
               />
             </div>
           </div>

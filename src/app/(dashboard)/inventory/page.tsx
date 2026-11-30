@@ -8,30 +8,20 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import {
-  completeMaintenance,
-  createMaintenance,
-  listMaintenance,
-  updateStation,
-} from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 import { formatISTDateTime } from '@/lib/timezone';
-import { formatINR } from '@/lib/utils';
+import { formatINR, sanitizeNumberInput } from '@/lib/utils';
 import type { GamingStation, MaintenanceRecord } from '@/lib/types';
 
 export default function InventoryPage() {
   const { data, refresh, notify } = useGameZone();
-  const [tick, setTick] = React.useState(0);
-  const records = React.useMemo(() => {
-    void data;
-    void tick;
-    return listMaintenance();
-  }, [data, tick]);
+  const [records, setRecords] = React.useState<MaintenanceRecord[]>([]);
 
   const [maintOpen, setMaintOpen] = React.useState(false);
   const [mStationId, setMStationId] = React.useState(data.stations[0]?.id || '');
   const [mTitle, setMTitle] = React.useState('');
   const [mDesc, setMDesc] = React.useState('');
-  const [mCost, setMCost] = React.useState(0);
+  const [mCostStr, setMCostStr] = React.useState('');
   const [mTech, setMTech] = React.useState('');
   const [mSetMaint, setMSetMaint] = React.useState(true);
 
@@ -42,64 +32,94 @@ export default function InventoryPage() {
   const [stPurchaseCost, setStPurchaseCost] = React.useState('');
   const [stNotes, setStNotes] = React.useState('');
 
+  const loadRecords = React.useCallback(async () => {
+    const res = await apiFetch<{ records: MaintenanceRecord[] }>('/api/maintenance');
+    setRecords(res.records);
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    apiFetch<{ records: MaintenanceRecord[] }>('/api/maintenance').then((res) => {
+      if (active) setRecords(res.records);
+    });
+    return () => {
+      active = false;
+    };
+  }, [data.serverNow]);
+
   const toggleStationStatus = async (
     st: GamingStation,
     nextStatus: 'available' | 'maintenance' | 'disabled'
   ) => {
-    const res = updateStation(st.id, { status: nextStatus });
-    if (!res.ok) {
-      notify(res.error || 'Could not update station status', 'error');
-      return;
+    try {
+      await apiFetch(`/api/stations/${st.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      notify(`${st.name} marked as ${nextStatus}`, 'success');
+      await Promise.all([loadRecords(), refresh()]);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update station status', 'error');
     }
-    notify(`${st.name} marked as ${nextStatus}`, 'success');
-    await refresh();
   };
 
   const handleLogMaintenance = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = createMaintenance({
-      stationId: mStationId,
-      issueTitle: mTitle,
-      description: mDesc || null,
-      cost: Number(mCost) || 0,
-      technician: mTech || null,
-      setStationMaintenance: mSetMaint,
-    });
-    if (!res.ok) {
-      notify(res.error || 'Failed to log maintenance', 'error');
-      return;
+    try {
+      await apiFetch('/api/maintenance', {
+        method: 'POST',
+        body: JSON.stringify({
+          stationId: mStationId,
+          issueTitle: mTitle,
+          description: mDesc || null,
+          cost: Number(mCostStr) || 0,
+          technician: mTech || null,
+          setStationMaintenance: mSetMaint,
+        }),
+      });
+      notify('Maintenance logged', 'success');
+      setMaintOpen(false);
+      setMTitle('');
+      setMDesc('');
+      setMCostStr('');
+      setMTech('');
+      await loadRecords();
+      await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to log maintenance', 'error');
     }
-    notify('Maintenance logged', 'success');
-    setMaintOpen(false);
-    setMTitle('');
-    setMDesc('');
-    setMCost(0);
-    setMTech('');
-    setTick((t) => t + 1);
-    await refresh();
   };
 
   const handleCompleteMaint = async (rec: MaintenanceRecord) => {
-    completeMaintenance(rec.id);
-    notify('Maintenance marked completed & station restored', 'success');
-    setTick((t) => t + 1);
-    await refresh();
+    try {
+      await apiFetch(`/api/maintenance/${rec.id}`, { method: 'PATCH' });
+      notify('Maintenance marked completed & station restored', 'success');
+      await loadRecords();
+      await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not complete maintenance', 'error');
+    }
   };
 
   const handleSaveStationEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editStation) return;
-    const res = updateStation(editStation.id, {
-      name: stName,
-      equipmentModel: stModel || null,
-      purchaseDate: stPurchaseDate || null,
-      purchaseCost: stPurchaseCost ? Number(stPurchaseCost) : null,
-      notes: stNotes || null,
-    });
-    if (res.ok) {
+    try {
+      await apiFetch(`/api/stations/${editStation.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: stName,
+          equipmentModel: stModel || null,
+          purchaseDate: stPurchaseDate || null,
+          purchaseCost: stPurchaseCost ? Number(stPurchaseCost) : null,
+          notes: stNotes || null,
+        }),
+      });
       notify('Equipment details updated', 'success');
       setEditStation(null);
       await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update equipment', 'error');
     }
   };
 
@@ -108,7 +128,7 @@ export default function InventoryPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-[#1E2420]">
-            Inventory & maintenance
+            Inventory &amp; maintenance
           </h1>
           <p className="text-sm text-[#525B55] mt-1">
             Track hardware assets, purchase details, maintenance state, and repair history
@@ -129,7 +149,7 @@ export default function InventoryPage() {
       <Card className="overflow-hidden">
         <CardHeader
           title="Equipment asset registry"
-          subtitle="Stations under maintenance or disabled cannot accept new sessions"
+          subtitle="Stations under maintenance or disabled cannot accept new sessions or online bookings"
         />
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -244,39 +264,47 @@ export default function InventoryPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1E2420]/8">
-              {records.map((rec) => (
-                <tr key={rec.id}>
-                  <td className="px-4 py-3 font-medium text-[#1E2420]">{rec.station_name}</td>
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-[#1E2420]">{rec.issue_title}</div>
-                    {rec.description && (
-                      <div className="text-xs text-[#707973]">{rec.description}</div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">{rec.technician || '—'}</td>
-                  <td className="px-4 py-3 font-mono font-medium tabular-nums">
-                    {formatINR(rec.cost)}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs tabular-nums">
-                    {formatISTDateTime(rec.started_at)}
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge
-                      tone={rec.status === 'completed' ? 'green' : 'amber'}
-                      className="capitalize"
-                    >
-                      {rec.status}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    {rec.status !== 'completed' && (
-                      <Button size="xs" onClick={() => handleCompleteMaint(rec)}>
-                        Mark completed
-                      </Button>
-                    )}
+              {records.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-[#707973]">
+                    No maintenance logs recorded
                   </td>
                 </tr>
-              ))}
+              ) : (
+                records.map((rec) => (
+                  <tr key={rec.id}>
+                    <td className="px-4 py-3 font-medium text-[#1E2420]">{rec.station_name}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-[#1E2420]">{rec.issue_title}</div>
+                      {rec.description && (
+                        <div className="text-xs text-[#707973]">{rec.description}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">{rec.technician || '—'}</td>
+                    <td className="px-4 py-3 font-mono font-medium tabular-nums">
+                      {formatINR(rec.cost)}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs tabular-nums">
+                      {formatISTDateTime(rec.started_at)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge
+                        tone={rec.status === 'completed' ? 'green' : 'amber'}
+                        className="capitalize"
+                      >
+                        {rec.status}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {rec.status !== 'completed' && (
+                        <Button size="xs" onClick={() => handleCompleteMaint(rec)}>
+                          Mark completed
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -304,7 +332,7 @@ export default function InventoryPage() {
               required
               value={mTitle}
               onChange={(e) => setMTitle(e.target.value)}
-              placeholder="Controller drift repair or felt brushing"
+              placeholder="DualSense drift repair or calibration"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -313,8 +341,9 @@ export default function InventoryPage() {
               <Input
                 type="number"
                 min={0}
-                value={mCost}
-                onChange={(e) => setMCost(Number(e.target.value))}
+                placeholder="0"
+                value={mCostStr}
+                onChange={(e) => setMCostStr(sanitizeNumberInput(e.target.value))}
               />
             </div>
             <div>
@@ -378,8 +407,9 @@ export default function InventoryPage() {
               <Input
                 type="number"
                 min={0}
+                placeholder="0"
                 value={stPurchaseCost}
-                onChange={(e) => setStPurchaseCost(e.target.value)}
+                onChange={(e) => setStPurchaseCost(sanitizeNumberInput(e.target.value))}
               />
             </div>
           </div>

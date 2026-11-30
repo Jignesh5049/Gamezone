@@ -6,25 +6,46 @@ import { Card, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import { computeDailyClosing, downloadCsvFile } from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 import { formatISTDateTime, getISTDateKey } from '@/lib/timezone';
 import { formatINR } from '@/lib/utils';
+import type { PaymentRecord } from '@/lib/types';
+
+interface DailyClosingReport {
+  date: string;
+  netRevenue: number;
+  cashReceived: number;
+  upiReceived: number;
+  cardReceived: number;
+  otherReceived: number;
+  pendingPaymentsAmount: number;
+  totalSessions: number;
+  totalGamingHours: number;
+  totalDiscounts: number;
+  payments: PaymentRecord[];
+}
 
 export default function ReportsPage() {
   const { data } = useGameZone();
   const [dateKey, setDateKey] = React.useState(() => getISTDateKey());
+  const [report, setReport] = React.useState<DailyClosingReport | null>(null);
 
-  const report = React.useMemo(() => {
-    void data;
-    return computeDailyClosing(dateKey);
-  }, [data, dateKey]);
+  React.useEffect(() => {
+    apiFetch<DailyClosingReport>(
+      `/api/reports/daily-closing?date=${encodeURIComponent(dateKey)}`
+    ).then(setReport);
+  }, [dateKey, data.serverNow]);
+
+  if (!report) {
+    return <div className="p-6 text-xs text-[#707973]">Loading daily closing report...</div>;
+  }
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
         <div>
           <h1 className="text-[28px] leading-[1.15] font-medium tracking-[-0.015em] text-[#1E2420]">
-            Daily closing & exports
+            Daily closing &amp; exports
           </h1>
           <p className="text-sm text-[#525B55] mt-1">
             Cash drawer reconciliation, payment breakdown, and CSV downloads
@@ -49,16 +70,15 @@ export default function ReportsPage() {
           <div className="flex items-center justify-between border-b border-[#1E2420]/8 pb-4">
             <div>
               <h2 className="text-base font-medium text-[#1E2420]">
-                {data.settings.zone_name || 'Apex Arena'} — Daily closing summary
+                {data.settings.zone_name || 'BookMyZone'} — Daily closing summary
               </h2>
               <p className="text-xs text-[#707973] mt-1">
-                Business date (IST): <span className="font-mono font-medium text-[#1E2420]">{report.date}</span>
+                Business date (IST):{' '}
+                <span className="font-mono font-medium text-[#1E2420]">{report.date}</span>
               </p>
             </div>
             <div className="text-right">
-              <div className="text-xs text-[#707973]">
-                Total collected revenue
-              </div>
+              <div className="text-xs text-[#707973]">Total collected revenue</div>
               <div className="font-mono text-[28px] leading-none font-medium text-[#285943] mt-1 tabular-nums">
                 {formatINR(report.netRevenue)}
               </div>
@@ -95,19 +115,27 @@ export default function ReportsPage() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-3 border-t border-[#1E2420]/8">
             <div>
               <span className="text-[#707973]">Completed sessions:</span>{' '}
-              <span className="font-mono font-medium text-[#1E2420] tabular-nums">{report.totalSessions}</span>
+              <span className="font-mono font-medium text-[#1E2420] tabular-nums">
+                {report.totalSessions}
+              </span>
             </div>
             <div>
               <span className="text-[#707973]">Gaming hours:</span>{' '}
-              <span className="font-mono font-medium text-[#1E2420] tabular-nums">{report.totalGamingHours}h</span>
+              <span className="font-mono font-medium text-[#1E2420] tabular-nums">
+                {report.totalGamingHours}h
+              </span>
             </div>
             <div>
               <span className="text-[#707973]">Discounts given:</span>{' '}
-              <span className="font-mono font-medium text-[#1E2420] tabular-nums">{formatINR(report.totalDiscounts)}</span>
+              <span className="font-mono font-medium text-[#1E2420] tabular-nums">
+                {formatINR(report.totalDiscounts)}
+              </span>
             </div>
             <div>
               <span className="text-[#707973]">Other payments:</span>{' '}
-              <span className="font-mono font-medium text-[#1E2420] tabular-nums">{formatINR(report.otherReceived)}</span>
+              <span className="font-mono font-medium text-[#1E2420] tabular-nums">
+                {formatINR(report.otherReceived)}
+              </span>
             </div>
           </div>
         </Card>
@@ -120,6 +148,7 @@ export default function ReportsPage() {
                 <tr>
                   <th className="px-4 py-3 font-medium">Receipt #</th>
                   <th className="px-4 py-3 font-medium">Station / session</th>
+                  <th className="px-4 py-3 font-medium">Customer</th>
                   <th className="px-4 py-3 font-medium">Method</th>
                   <th className="px-4 py-3 font-medium">Time (IST)</th>
                   <th className="px-4 py-3 font-medium text-right">Amount</th>
@@ -128,19 +157,18 @@ export default function ReportsPage() {
               <tbody className="divide-y divide-[#1E2420]/8">
                 {report.payments.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-6 text-center text-[#707973]">
+                    <td colSpan={6} className="px-4 py-6 text-center text-[#707973]">
                       No completed payments on {report.date}
                     </td>
                   </tr>
                 ) : (
                   report.payments.map((p) => (
                     <tr key={p.id}>
-                      <td className="px-4 py-3 font-mono font-medium">
-                        {p.receipt_number}
-                      </td>
+                      <td className="px-4 py-3 font-mono font-medium">{p.receipt_number}</td>
                       <td className="px-4 py-3">
                         {p.station_name} ({p.session_code})
                       </td>
+                      <td className="px-4 py-3">{p.customer_name || '—'}</td>
                       <td className="px-4 py-3 uppercase font-mono">{p.method}</td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums">
                         {formatISTDateTime(p.paid_at)}
@@ -162,23 +190,21 @@ export default function ReportsPage() {
         <p className="text-xs text-[#707973] mb-4">
           Download spreadsheet-ready records with IST timestamps
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           {(
             [
               { type: 'sessions', label: 'All sessions' },
               { type: 'payments', label: 'Payment transactions' },
               { type: 'revenue', label: 'Station revenue summary' },
+              { type: 'customers', label: 'Customer directory' },
             ] as const
           ).map((item) => (
-            <Button
-              key={item.type}
-              variant="outline"
-              className="w-full justify-between"
-              onClick={() => downloadCsvFile(item.type)}
-            >
-              <span>{item.label}</span>
-              <Download className="h-4 w-4 text-[#707973]" strokeWidth={1.5} />
-            </Button>
+            <a key={item.type} href={`/api/exports?type=${item.type}`}>
+              <Button variant="outline" className="w-full justify-between">
+                <span>{item.label}</span>
+                <Download className="h-4 w-4 text-[#707973]" strokeWidth={1.5} />
+              </Button>
+            </a>
           ))}
         </div>
       </Card>
