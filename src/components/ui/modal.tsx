@@ -31,7 +31,7 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 no-print">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 no-print">
       <div
         className="fixed inset-0 bg-[#1E2420]/50"
         onClick={onClose}
@@ -44,7 +44,7 @@ export function Modal({
           maxWidth
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-[#1E2420]/8 px-6 py-4 shrink-0">
+        <div className="flex items-start justify-between gap-4 border-b border-[#1E2420]/8 px-4 sm:px-6 py-4 shrink-0">
           <div>
             <h2 className="text-base font-medium text-[#1E2420]">{title}</h2>
             {subtitle && <p className="text-xs text-[#707973] mt-1">{subtitle}</p>}
@@ -58,7 +58,7 @@ export function Modal({
             <X className="h-4 w-4" strokeWidth={1.5} />
           </button>
         </div>
-        <div className="overflow-y-auto px-6 py-5">{children}</div>
+        <div className="overflow-y-auto px-4 sm:px-6 py-5">{children}</div>
       </div>
     </div>
   );

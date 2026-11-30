@@ -1,17 +1,14 @@
 'use client';
 
 import * as React from 'react';
+import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, Lock, Mail } from 'lucide-react';
+import { ArrowRight, ExternalLink, Lock, Mail } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FieldLabel, Input } from '@/components/ui/input';
-import {
-  authenticateDemoCredentials,
-  getStoredJwt,
-  issueQuickDemoJwt,
-  setStoredJwt,
-  verifyDemoJwt,
-} from '@/lib/jwt';
+import { apiFetch, ApiError } from '@/lib/api-client';
+import type { StaffProfile } from '@/lib/types';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -22,11 +19,15 @@ export default function LoginPage() {
 
   React.useEffect(() => {
     let active = true;
-    verifyDemoJwt(getStoredJwt()).then((payload) => {
-      if (active && payload) {
-        router.replace('/');
-      }
-    });
+    apiFetch<{ staff: StaffProfile | null }>('/api/auth/me')
+      .then((res) => {
+        if (active && res.staff) {
+          router.replace('/');
+        }
+      })
+      .catch(() => {
+        // Not signed in
+      });
     return () => {
       active = false;
     };
@@ -37,13 +38,17 @@ export default function LoginPage() {
     setLoading(true);
     setError(null);
     try {
-      const auth = await authenticateDemoCredentials(email, password);
-      if (!auth) {
-        setError('Invalid credentials. Use owner@gamezone.in / demo123');
-        return;
-      }
-      setStoredJwt(auth.token);
+      await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
       router.replace('/');
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Invalid credentials. Use owner@gamezone.in / demo123'
+      );
     } finally {
       setLoading(false);
     }
@@ -53,9 +58,10 @@ export default function LoginPage() {
     setLoading(true);
     setError(null);
     try {
-      const auth = await issueQuickDemoJwt();
-      setStoredJwt(auth.token);
+      await apiFetch('/api/auth/demo', { method: 'POST' });
       router.replace('/');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Sign-in failed');
     } finally {
       setLoading(false);
     }
@@ -64,29 +70,23 @@ export default function LoginPage() {
   return (
     <div className="min-h-screen bg-[#F5F2E9] flex items-center justify-center p-4">
       <div className="w-full max-w-md rounded-2xl border border-[#1E2420]/10 bg-[#FCFBF7] p-8 shadow-[0_8px_24px_rgba(30,36,32,0.06)]">
-        <div className="flex items-center gap-3 mb-6">
-          <svg
-            viewBox="0 0 40 40"
-            className="h-10 w-10 shrink-0"
-            aria-hidden="true"
-          >
-            <rect width="40" height="40" rx="10" fill="#285943" />
-            <circle cx="20" cy="20" r="7.5" fill="none" stroke="#F2EFE7" strokeWidth="1.5" />
-            <circle cx="20" cy="20" r="2" fill="#F2EFE7" />
-          </svg>
-          <div>
-            <h1 className="text-2xl leading-tight font-medium text-[#1E2420]">
-              Apex Arena Game Zone
-            </h1>
-            <p className="text-sm text-[#525B55] mt-1">
-              Owner desk sign-in
-            </p>
-          </div>
+        <div className="mb-6 space-y-2">
+          <Image
+            src="/bookmyzone-logo.png"
+            alt="BookMyZone"
+            width={606}
+            height={100}
+            loading="eager"
+            className="h-7 w-auto object-contain"
+          />
+          <p className="text-sm text-[#525B55]">
+            Owner &amp; staff desk sign-in
+          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <FieldLabel htmlFor="login-email">Owner email</FieldLabel>
+            <FieldLabel htmlFor="login-email">Staff email</FieldLabel>
             <div className="relative">
               <Mail
                 className="h-4 w-4 text-[#707973] absolute left-3 top-2.5"
@@ -141,18 +141,26 @@ export default function LoginPage() {
             onClick={handleOneClickDemo}
             disabled={loading}
           >
-            Continue with demo account
+            Quick owner sign-in
             <ArrowRight className="h-4 w-4 text-[#707973]" strokeWidth={1.5} />
           </Button>
         </div>
 
-        <div className="mt-6 rounded-[10px] border border-[#1E2420]/10 bg-[#F5F2E9] p-4 text-xs text-[#525B55] space-y-1">
-          <div className="font-medium text-[#1E2420]">Demo account</div>
+        <div className="mt-6 rounded-[10px] border border-[#1E2420]/10 bg-[#F5F2E9] p-4 text-xs text-[#525B55] space-y-2">
+          <div className="font-medium text-[#1E2420]">Staff desk credentials</div>
           <div>
             Email: <code className="font-mono text-[#285943]">owner@gamezone.in</code> ·
             Password: <code className="font-mono text-[#285943]">demo123</code>
           </div>
-          <div>Timers, bookings, and receipts save locally in your browser</div>
+          <div className="pt-2 border-t border-[#1E2420]/10 flex items-center justify-between">
+            <span>Looking to book as a customer?</span>
+            <Link
+              href="/book"
+              className="inline-flex items-center gap-1 font-medium text-[#285943] hover:underline"
+            >
+              Booking Portal <ExternalLink className="h-3 w-3" />
+            </Link>
+          </div>
         </div>
       </div>
     </div>

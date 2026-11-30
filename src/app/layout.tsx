@@ -15,7 +15,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Apex Arena — Game Zone Management & Rental Dashboard',
+  title: 'BookMyZone — Game Zone Management & Rental Dashboard',
   description:
     'Internal business management system for gaming equipment rentals, real-time station timers, billing, and analytics.',
 };
