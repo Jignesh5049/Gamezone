@@ -6,7 +6,7 @@ import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { FieldLabel, Select } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import { transferSessionById } from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 
 export function TransferModal() {
   const { transferSessionId, closeTransferModal } = useGameZone();
@@ -53,14 +53,15 @@ function TransferModalBody({
     setSubmitting(true);
     setError(null);
     try {
-      const res = transferSessionById(session.id, targetStationId, keepOriginalRate);
-      if (!res.ok) {
-        setError(res.error || 'Transfer failed');
-        return;
-      }
+      await apiFetch(`/api/sessions/${session.id}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({ targetStationId, keepOriginalRate }),
+      });
       notify(`Transferred ${session.session_code} successfully`, 'success');
       onClose();
       await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Transfer failed');
     } finally {
       setSubmitting(false);
     }

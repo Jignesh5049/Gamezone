@@ -5,12 +5,15 @@ import {
   ArrowRightLeft,
   Clock,
   Eye,
+  Gift,
   Pause,
   Play,
   Plus,
   Square,
+  Users,
   Wrench,
 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useGameZone } from '@/context/gamezone-context';
 import {
@@ -149,14 +152,34 @@ export function StationCard({
       ) : session && metrics && calc ? (
         <div className="my-3 space-y-2">
           {/* Session Code & Start Time */}
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-mono font-medium text-[#1E2420] truncate">
-              {session.session_code}
-            </span>
+          <div className="flex items-center justify-between text-xs gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-mono font-medium text-[#1E2420] truncate">
+                {session.session_code}
+              </span>
+              {session.session_type === 'free_reward' ? (
+                <Badge tone="amber">
+                  <Gift className="h-3 w-3" /> Free
+                </Badge>
+              ) : (
+                <Badge tone="green">Paid</Badge>
+              )}
+            </div>
             <span className="font-mono text-[#707973] shrink-0 tabular-nums">
-              Started {formatISTTime(session.started_at)}
+              {formatISTTime(session.started_at)}
             </span>
           </div>
+
+          {session.customer_name && (
+            <div className="flex items-center justify-between text-xs text-[#525B55] bg-[#EDE9DD]/55 rounded-[6px] px-2.5 py-1.5">
+              <span className="font-medium text-[#1E2420] truncate">
+                {session.customer_name}
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#707973] shrink-0 ml-2">
+                <Users className="h-3 w-3" /> {session.player_count || 1}P
+              </span>
+            </div>
+          )}
 
           {/* Live Timer & Amount Box */}
           <div className="rounded-[8px] border border-[#1E2420]/8 bg-[#F5F2E9] p-3">
@@ -218,10 +241,16 @@ export function StationCard({
 
             <div className="mt-2 flex items-center justify-between text-xs text-[#525B55]">
               <span>
-                Charge:{' '}
-                <span className="font-mono font-medium text-[#1E2420] tabular-nums">
-                  {formatINR(calc.baseAmount)}
-                </span>
+                {session.session_type === 'free_reward' ? (
+                  <span className="font-medium text-[#8E5B13]">Free Reward (₹0)</span>
+                ) : (
+                  <>
+                    Charge:{' '}
+                    <span className="font-mono font-medium text-[#1E2420] tabular-nums">
+                      {formatINR(calc.baseAmount)}
+                    </span>
+                  </>
+                )}
               </span>
               {metrics.estimatedEndAtIso && (
                 <span className="font-mono tabular-nums">

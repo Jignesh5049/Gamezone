@@ -1,22 +1,35 @@
 'use client';
 
 import * as React from 'react';
-import { Ban, Banknote, FileText } from 'lucide-react';
+import Link from 'next/link';
+import { Ban, Banknote, FileText, Gift } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { FieldLabel, Input, Select } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import {
-  cancelSessionById,
-  getSessionDetailById,
-  settlePaymentById,
-  updateSessionNotesById,
-} from '@/lib/demo-store';
+import { apiFetch } from '@/lib/api-client';
 import { formatISTDateTime } from '@/lib/timezone';
 import { formatDurationHMS, formatMinutesReadable } from '@/lib/timer';
-import { formatINR } from '@/lib/utils';
-import type { PaymentMethod } from '@/lib/types';
+import { formatINR, sanitizeNumberInput } from '@/lib/utils';
+import type {
+  LiveTimerMetrics,
+  LoyaltyRewardRecord,
+  PaymentMethod,
+  PaymentRecord,
+  ReceiptData,
+  RentalCalculation,
+  SessionEventRecord,
+  SessionRecord,
+} from '@/lib/types';
+
+interface SessionDetailResponse {
+  session: SessionRecord;
+  events: SessionEventRecord[];
+  payments: PaymentRecord[];
+  metrics: LiveTimerMetrics;
+  calculation: RentalCalculation;
+}
 
 export function SessionDetailModal() {
   const { detailSessionId, closeSessionDetailModal } = useGameZone();
@@ -38,27 +51,62 @@ function SessionDetailModalBody({
   sessionId: string;
   onClose: () => void;
 }) {
-  const { data, openReceiptModal, refresh, notify } = useGameZone();
-  const [tick, setTick] = React.useState(0);
-  const detail = React.useMemo(() => {
-    void tick;
-    return getSessionDetailById(sessionId);
-  }, [sessionId, tick]);
-
-  const [notes, setNotes] = React.useState(detail?.session.notes || '');
+  const { data, openReceiptModal, refresh, notify, celebrateRewards } = useGameZone();
+  const [detail, setDetail] = React.useState<SessionDetailResponse | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [notes, setNotes] = React.useState('');
   const [cancelReason, setCancelReason] = React.useState('');
   const [showCancelBox, setShowCancelBox] = React.useState(false);
-  const [settleAmount, setSettleAmount] = React.useState(() =>
-    detail ? Math.max(0, detail.session.final_amount - detail.session.paid_amount) : 0
-  );
+  const [settleAmountStr, setSettleAmountStr] = React.useState('');
   const [settleMethod, setSettleMethod] = React.useState<PaymentMethod>('upi');
+
+  const loadDetail = React.useCallback(async () => {
+    try {
+      const res = await apiFetch<SessionDetailResponse>(`/api/sessions/${sessionId}`);
+      setDetail(res);
+      setNotes(res.session.notes || '');
+      const bal = Math.max(0, res.session.final_amount - res.session.paid_amount);
+      setSettleAmountStr(bal > 0 ? String(bal) : '');
+    } catch {
+      setDetail(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionId]);
+
+  React.useEffect(() => {
+    let active = true;
+    apiFetch<SessionDetailResponse>(`/api/sessions/${sessionId}`)
+      .then((res) => {
+        if (!active) return;
+        setDetail(res);
+        setNotes(res.session.notes || '');
+        const bal = Math.max(0, res.session.final_amount - res.session.paid_amount);
+        setSettleAmountStr(bal > 0 ? String(bal) : '');
+      })
+      .catch(() => {
+        if (active) setDetail(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sessionId]);
 
   const handleSaveDetails = async () => {
     if (!detail) return;
-    if (updateSessionNotesById(detail.session.id, notes)) {
+    try {
+      await apiFetch(`/api/sessions/${detail.session.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'notes', notes }),
+      });
       notify('Session notes updated', 'success');
-      setTick((t) => t + 1);
+      await loadDetail();
       await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update notes', 'error');
     }
   };
 
@@ -67,27 +115,42 @@ function SessionDetailModalBody({
       notify('Enter a cancellation reason', 'error');
       return;
     }
-    const res = cancelSessionById(detail.session.id, cancelReason);
-    if (!res.ok) {
-      notify(res.error || 'Could not cancel session', 'error');
-      return;
+    try {
+      await apiFetch(`/api/sessions/${detail.session.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'cancel', cancelReason }),
+      });
+      notify('Session cancelled and station freed', 'info');
+      onClose();
+      await refresh();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not cancel session', 'error');
     }
-    notify('Session cancelled and station freed', 'info');
-    onClose();
-    await refresh();
   };
+
+  const settleAmount = Number(settleAmountStr) || 0;
 
   const handleSettlePayment = async () => {
     if (!detail || settleAmount <= 0) return;
-    const res = settlePaymentById(detail.session.id, settleAmount, settleMethod);
-    if (!res.ok) {
-      notify(res.error || 'Payment failed', 'error');
-      return;
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        receipt: ReceiptData;
+        unlockedRewards: LoyaltyRewardRecord[];
+      }>(`/api/sessions/${detail.session.id}/payments`, {
+        method: 'POST',
+        body: JSON.stringify({ amount: settleAmount, method: settleMethod }),
+      });
+      notify(`Recorded ₹${settleAmount} payment`, 'success');
+      if (res.unlockedRewards && res.unlockedRewards.length > 0) {
+        celebrateRewards(res.unlockedRewards, detail.session.customer_name);
+      }
+      await loadDetail();
+      await refresh();
+      if (res.receipt) openReceiptModal(res.receipt);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Payment failed', 'error');
     }
-    notify(`Recorded ₹${settleAmount} payment`, 'success');
-    setTick((t) => t + 1);
-    await refresh();
-    if (res.receipt) openReceiptModal(res.receipt);
   };
 
   const balance = detail
@@ -106,10 +169,50 @@ function SessionDetailModalBody({
       }
       maxWidth="max-w-2xl"
     >
-      {!detail ? (
+      {loading ? (
+        <div className="py-8 text-center text-xs text-[#707973]">Loading session details...</div>
+      ) : !detail ? (
         <div className="py-8 text-center text-sm text-[#707973]">Session not found</div>
       ) : (
         <div className="space-y-4 text-xs">
+          {/* Customer & Type Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#1E2420]/10 bg-white px-4 py-3">
+            <div>
+              <div className="text-[#707973]">Customer</div>
+              <div className="font-medium text-[#1E2420] mt-0.5">
+                {detail.session.customer_id ? (
+                  <Link
+                    href={`/customers/${detail.session.customer_id}`}
+                    onClick={onClose}
+                    className="text-[#285943] hover:underline"
+                  >
+                    {detail.session.customer_name}
+                  </Link>
+                ) : (
+                  detail.session.customer_name || 'Walk-in'
+                )}{' '}
+                {detail.session.customer_mobile && (
+                  <span className="font-mono text-[#707973] ml-1">
+                    ({detail.session.customer_mobile})
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge tone="outline">
+                {detail.session.player_count || 1}{' '}
+                {(detail.session.player_count || 1) === 1 ? 'Player' : 'Players'}
+              </Badge>
+              {detail.session.session_type === 'free_reward' ? (
+                <Badge tone="amber">
+                  <Gift className="h-3 w-3" /> Free Loyalty Reward
+                </Badge>
+              ) : (
+                <Badge tone="green">Paid Session</Badge>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="rounded-[8px] border border-[#1E2420]/10 bg-[#F5F2E9] p-3">
               <div className="text-xs text-[#707973]">Status</div>
@@ -165,6 +268,33 @@ function SessionDetailModalBody({
             </div>
           </div>
 
+          {detail.payments.length > 0 && (
+            <div className="rounded-[8px] border border-[#1E2420]/10 bg-white p-4 space-y-2">
+              <div className="font-medium text-[#1E2420]">Payments recorded</div>
+              <div className="space-y-1.5">
+                {detail.payments.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 rounded-[6px] bg-[#F5F2E9] px-3 py-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Badge tone="green" className="uppercase font-mono">
+                        {p.method}
+                      </Badge>
+                      <span className="font-mono text-[11px] text-[#707973] truncate">
+                        {p.receipt_number}
+                        {p.reference_note ? ` · ${p.reference_note}` : ''}
+                      </span>
+                    </div>
+                    <span className="font-mono font-medium text-[#285943] tabular-nums shrink-0">
+                      {formatINR(p.amount)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {detail.session.status === 'completed' && balance > 0 && (
             <div className="rounded-[8px] border border-[#B77922]/30 bg-[#B77922]/10 p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -182,8 +312,9 @@ function SessionDetailModalBody({
                     type="number"
                     min={1}
                     max={balance}
-                    value={settleAmount}
-                    onChange={(e) => setSettleAmount(Number(e.target.value))}
+                    placeholder={String(balance)}
+                    value={settleAmountStr}
+                    onChange={(e) => setSettleAmountStr(sanitizeNumberInput(e.target.value))}
                   />
                 </div>
                 <div className="w-32">
@@ -194,8 +325,6 @@ function SessionDetailModalBody({
                   >
                     <option value="cash">Cash</option>
                     <option value="upi">UPI</option>
-                    <option value="card">Card</option>
-                    <option value="other">Other</option>
                   </Select>
                 </div>
                 <Button size="sm" onClick={handleSettlePayment}>
@@ -218,7 +347,7 @@ function SessionDetailModalBody({
                   <div key={ev.id} className="flex items-center justify-between px-3 py-2">
                     <div>
                       <span className="font-medium text-xs text-[#285943] capitalize mr-2">
-                        {ev.event_type.replace('_', ' ')}
+                        {ev.event_type.replace(/_/g, ' ')}
                       </span>
                       <span className="text-[#525B55]">by {ev.actor_name || 'Owner'}</span>
                     </div>
@@ -264,7 +393,7 @@ function SessionDetailModalBody({
                 onClick={() => {
                   onClose();
                   openReceiptModal({
-                    zoneName: data.settings.zone_name || 'Apex Arena Game Zone',
+                    zoneName: data.settings.zone_name || 'BookMyZone',
                     zoneAddress: data.settings.zone_address || '',
                     zonePhone: data.settings.zone_phone || '',
                     receiptNumber:
