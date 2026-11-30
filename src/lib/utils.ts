@@ -28,3 +28,8 @@ export function buildCsv(headers: string[], rows: Array<Array<unknown>>): string
   const bodyLines = rows.map((row) => row.map(escapeCsvCell).join(','));
   return [headerLine, ...bodyLines].join('\r\n');
 }
+
+export function sanitizeNumberInput(raw: string): string {
+  if (raw === '') return '';
+  return raw.replace(/^0+(?=\d)/, '');
+}

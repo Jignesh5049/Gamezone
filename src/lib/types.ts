@@ -4,13 +4,21 @@ export type StationStatus = 'available' | 'occupied' | 'maintenance' | 'disabled
 
 export type SessionStatus = 'active' | 'paused' | 'completed' | 'cancelled';
 
+export type SessionType = 'paid' | 'free_reward';
+
 export type BillingMode = 'fixed' | 'pay_as_you_play';
 
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded';
 
 export type PaymentMethod = 'cash' | 'upi' | 'card' | 'other';
 
-export type BookingStatus = 'confirmed' | 'checked_in' | 'cancelled' | 'completed';
+export type BookingStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'rejected'
+  | 'checked_in'
+  | 'completed'
+  | 'cancelled';
 
 export type AlertLevel = 'normal' | 'warning' | 'critical' | 'expired';
 
@@ -60,6 +68,13 @@ export interface SessionRecord {
   station_id: string;
   customer_id: string | null;
   customer_name: string | null;
+  customer_mobile: string | null;
+  player_count: number;
+  session_type: SessionType;
+  free_minutes_allocated: number;
+  free_minutes_redeemed: number;
+  booking_id: string | null;
+  loyalty_credited: number;
   status: SessionStatus;
   billing_mode: BillingMode;
   billing_increment_minutes: 15 | 30 | 60;
@@ -119,14 +134,120 @@ export interface GamingStation {
 
 export interface CustomerRecord {
   id: string;
-  name: string;
-  phone: string | null;
+  customer_code: string;
+  full_name: string;
+  mobile_number: string;
   notes: string | null;
-  total_visits: number;
-  total_spent: number;
+  first_visit_at: string | null;
   last_visit_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type CustomerLoyaltyStatus = 'New' | 'Active' | 'Regular' | 'Reward Unlocked' | 'VIP';
+
+export interface CustomerProfileSummary {
+  id: string;
+  customer_code: string;
+  full_name: string;
+  mobile_number: string;
+  notes: string | null;
+  has_online_account: boolean;
+  total_gameplay_minutes: number;
+  total_paid_minutes: number;
+  total_free_minutes: number;
+  total_visits: number;
+  total_amount_spent: number;
+  free_minutes_earned: number;
+  free_minutes_used: number;
+  free_minutes_reserved: number;
+  remaining_free_minutes: number;
+  current_month_key: string;
+  current_month_paid_minutes: number;
+  current_month_milestones: number;
+  loyalty_status: CustomerLoyaltyStatus;
+  first_visit_at: string | null;
+  last_visit_at: string | null;
+  created_at: string;
+}
+
+export interface LoyaltyMonthlyProgressRecord {
+  id: string;
+  customer_id: string;
+  month_key: string;
+  paid_minutes: number;
+  milestones_awarded: number;
+  updated_at: string;
+}
+
+export interface LoyaltyRewardRecord {
+  id: string;
+  customer_id: string;
+  month_key: string;
+  milestone_index: number;
+  milestone_key: string;
+  qualifying_minutes: number;
+  awarded_minutes: number;
+  trigger_session_id: string | null;
+  earned_at: string;
+  created_at: string;
+  customer_name?: string;
+  customer_mobile?: string;
+  customer_code?: string;
+  trigger_session_code?: string | null;
+}
+
+export interface LoyaltyRedemptionRecord {
+  id: string;
+  customer_id: string;
+  session_id: string;
+  reserved_minutes: number;
+  redeemed_minutes: number;
+  status: 'reserved' | 'completed' | 'cancelled';
+  redeemed_at: string;
+  created_at: string;
+  customer_name?: string;
+  customer_mobile?: string;
+  session_code?: string;
+  station_name?: string;
+}
+
+export interface LoyaltyDashboardPayload {
+  monthKey: string;
+  monthLabel: string;
+  targetMinutes: number;
+  rewardMinutes: number;
+  summary: {
+    totalMembers: number;
+    customersEarnedThisMonth: number;
+    totalFreeMinutesIssued: number;
+    totalFreeMinutesRedeemed: number;
+    totalFreeMinutesRemaining: number;
+  };
+  customerProgress: Array<{
+    customer_id: string;
+    customer_code: string;
+    full_name: string;
+    mobile_number: string;
+    monthly_paid_minutes: number;
+    milestones_awarded: number;
+    progress_percent: number;
+    next_milestone_minutes: number;
+    minutes_to_next: number;
+    completed_this_month: boolean;
+    free_minutes_earned_total: number;
+    free_minutes_used_total: number;
+    remaining_free_minutes: number;
+    loyalty_status: CustomerLoyaltyStatus;
+  }>;
+  rewardHistory: Array<
+    LoyaltyRewardRecord & {
+      customer_free_earned: number;
+      customer_free_redeemed: number;
+      customer_free_remaining: number;
+    }
+  >;
+  redemptionHistory: LoyaltyRedemptionRecord[];
 }
 
 export interface SessionEventRecord {
@@ -155,6 +276,7 @@ export interface PaymentRecord {
   session_code?: string;
   station_name?: string;
   customer_name?: string | null;
+  customer_mobile?: string | null;
 }
 
 export interface BookingRecord {
@@ -165,16 +287,74 @@ export interface BookingRecord {
   customer_id: string | null;
   customer_name: string;
   customer_phone: string | null;
+  player_count: number;
   scheduled_start_at: string;
+  scheduled_end_at: string;
   duration_minutes: number;
+  estimated_price: number;
   status: BookingStatus;
+  source: 'online' | 'admin';
+  payment_status: 'unpaid' | 'partial' | 'paid' | 'free_reward';
+  session_id: string | null;
+  cancel_reason: string | null;
   notes: string | null;
-  created_by: string;
+  created_by: string | null;
   created_at: string;
   updated_at: string;
   station_name?: string;
+  station_code?: string;
   category_name?: string;
-  created_by_name?: string;
+  created_by_name?: string | null;
+  customer_code?: string | null;
+}
+
+export interface CustomerDetailPayload {
+  customer: CustomerProfileSummary;
+  sessions: SessionRecord[];
+  payments: PaymentRecord[];
+  rewards: LoyaltyRewardRecord[];
+  redemptions: LoyaltyRedemptionRecord[];
+  monthlyProgress: LoyaltyMonthlyProgressRecord[];
+  bookings: BookingRecord[];
+}
+
+export interface AvailabilitySlot {
+  startIso: string;
+  endIso: string;
+  timeHHMM: string;
+  label: string;
+  available: boolean;
+  reason?: 'past' | 'booked' | 'occupied' | 'maintenance';
+}
+
+export interface PortalStation {
+  id: string;
+  name: string;
+  code: string;
+  status: StationStatus;
+  category_name: string;
+  equipment_model: string | null;
+  rate_30min: number;
+  rate_60min: number;
+  active_session_ends_at: string | null;
+}
+
+export interface PortalRewardsPayload {
+  customer: CustomerProfileSummary;
+  targetMinutes: number;
+  rewardMinutes: number;
+  monthKey: string;
+  monthLabel: string;
+  monthlyPaidMinutes: number;
+  progressPercent: number;
+  minutesRemainingToNextReward: number;
+  milestonesUnlockedThisMonth: number;
+  availableFreeMinutes: number;
+  totalEarnedMinutes: number;
+  totalRedeemedMinutes: number;
+  rewards: LoyaltyRewardRecord[];
+  redemptions: LoyaltyRedemptionRecord[];
+  monthlyProgress: LoyaltyMonthlyProgressRecord[];
 }
 
 export interface ExpenseRecord {
@@ -222,7 +402,14 @@ export interface ActivityLogRecord {
 
 export interface DashboardNotification {
   id: string;
-  type: 'warning' | 'critical' | 'expired' | 'pending_payment' | 'maintenance' | 'booking';
+  type:
+    | 'warning'
+    | 'critical'
+    | 'expired'
+    | 'pending_payment'
+    | 'maintenance'
+    | 'booking'
+    | 'loyalty_reward';
   title: string;
   message: string;
   stationId?: string;

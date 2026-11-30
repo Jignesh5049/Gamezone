@@ -179,3 +179,8 @@ export function formatMinutesReadable(minutes: number): string {
   if (m === 0) return `${h}h`;
   return `${h}h ${m}m`;
 }
+
+export function formatHoursDecimal(minutes: number): string {
+  const hrs = Math.round((minutes / 60) * 10) / 10;
+  return Number.isInteger(hrs) ? String(hrs) : hrs.toFixed(1);
+}

@@ -137,3 +137,44 @@ export function parseISTLocalInputToUTC(localValue: string): string {
   const utcMs = Date.UTC(y, m - 1, d, hh, mm, 0, 0) - IST_OFFSET_MS;
   return new Date(utcMs).toISOString();
 }
+
+/** Returns YYYY-MM in Asia/Kolkata regardless of host OS timezone */
+export function getISTMonthKey(input?: Date | string | number): string {
+  return getISTDateKey(input).slice(0, 7);
+}
+
+export function formatISTMonthLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return monthKey;
+  const dt = new Date(Date.UTC(y, m - 1, 15));
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'UTC',
+    month: 'long',
+    year: 'numeric',
+  }).format(dt);
+}
+
+export function getISTMonthBoundsUTC(monthKey: string): { startIso: string; endIso: string } {
+  const [y, m] = monthKey.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const startUtcMs = Date.UTC(y, m - 1, 1, 0, 0, 0, 0) - IST_OFFSET_MS;
+  const endUtcMs = Date.UTC(y, m - 1, lastDay, 23, 59, 59, 999) - IST_OFFSET_MS;
+  return {
+    startIso: new Date(startUtcMs).toISOString(),
+    endIso: new Date(endUtcMs).toISOString(),
+  };
+}
+
+export function parseISTDateAndTimeToUTC(dateKey: string, timeHHMM: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const [hh, mm] = timeHHMM.split(':').map(Number);
+  const utcMs = Date.UTC(y, m - 1, d, hh, mm, 0, 0) - IST_OFFSET_MS;
+  return new Date(utcMs).toISOString();
+}
+
+export function getISTMinutesSinceMidnight(iso: string): number {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return 0;
+  const shifted = new Date(ms + IST_OFFSET_MS);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+}
