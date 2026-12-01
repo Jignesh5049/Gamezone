@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, toPlain, withTransaction } from '@/lib/server/db';
+import { checkSlotConflict } from '@/lib/server/availability';
+import { validateBookingCheckIn } from '@/lib/server/booking-management';
 import { logActivity, requireStaffAuth } from '@/lib/server/auth';
 import { findOrCreateCustomer, getCustomerFreeBalance } from '@/lib/server/customers';
 import {
@@ -10,7 +12,7 @@ import {
   listFilteredSessions,
 } from '@/lib/server/queries';
 import { isValidMobileNumber, normalizeMobileNumber } from '@/lib/phone';
-import type { BillingMode, SessionRecord, SessionType, StationStatus } from '@/lib/types';
+import type { BillingMode, BookingRecord, SessionRecord, SessionType, StationStatus } from '@/lib/types';
 
 export async function GET(req: NextRequest) {
   const auth = requireStaffAuth(req);
@@ -47,6 +49,7 @@ export async function POST(req: NextRequest) {
       billingMode?: BillingMode;
       plannedDurationMinutes?: number | null;
       bookingId?: string | null;
+      lateArrivalConfirmed?: boolean;
       notes?: string | null;
     };
 
@@ -105,7 +108,7 @@ export async function POST(req: NextRequest) {
           ? 'pay_as_you_play'
           : 'fixed';
 
-    if (billingMode === 'fixed' && (!requestedDuration || requestedDuration < 1)) {
+    if (billingMode === 'fixed' && (!requestedDuration || !Number.isInteger(requestedDuration) || requestedDuration < 1 || requestedDuration > 1440)) {
       return NextResponse.json(
         { error: 'Valid planned duration in minutes is required for fixed sessions' },
         { status: 400 }
@@ -114,6 +117,24 @@ export async function POST(req: NextRequest) {
 
     const result = withTransaction((db) => {
       const nowIso = new Date().toISOString();
+      const playMinutes = billingMode === 'fixed' ? requestedDuration! : 120;
+      const endIso = new Date(Date.parse(nowIso) + playMinutes * 60_000).toISOString();
+      if (body.bookingId) {
+        const booking = toPlain<BookingRecord>(db.prepare('SELECT * FROM bookings WHERE id = ?').get(body.bookingId));
+        if (!booking) return { error: 'Booking not found', status: 404 };
+        if (stationIds.length !== 1 || stationIds[0] !== booking.station_id ||
+            !booking.customer_phone || normalizeMobileNumber(booking.customer_phone) !== customerMobile ||
+            billingMode !== 'fixed') {
+          return { error: 'Use the booked station and customer for check-in', status: 400 };
+        }
+        const checkInError = validateBookingCheckIn(db, booking, nowIso, playMinutes, body.lateArrivalConfirmed === true);
+        if (checkInError) return { error: checkInError, status: 409 };
+      } else {
+        for (const stationId of stationIds) {
+          const conflict = checkSlotConflict(db, { stationId, startIso: nowIso, endIso });
+          if (conflict.conflict) return { error: conflict.message ?? 'Station unavailable', status: conflict.reason === 'invalid' ? 404 : 409 };
+        }
+      }
       const customer = findOrCreateCustomer(db, {
         fullName: customerName,
         mobileNumber: customerMobile,

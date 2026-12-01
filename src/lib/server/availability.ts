@@ -1,13 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { toPlain, toPlainAll } from './db';
+import { toPlain } from './db';
 import { computeSessionMetrics } from '@/lib/timer';
-import { formatISTTime, parseISTDateAndTimeToUTC } from '@/lib/timezone';
+import { addDaysToISTDateKey, formatISTTime, getISTDateKey, istDateTimeLocalInputValue, parseISTDateAndTimeToUTC } from '@/lib/timezone';
+import { readPolicies, type Policies } from './policies';
 import type { AvailabilitySlot, BookingRecord, SessionRecord, StationStatus } from '@/lib/types';
 
 export interface ConflictCheckResult {
   conflict: boolean;
   reason?: 'maintenance' | 'occupied' | 'booked' | 'invalid';
   message?: string;
+  blockedAtMs?: number;
 }
 
 export function checkSlotConflict(
@@ -47,6 +49,7 @@ export function checkSlotConflict(
            AND (? IS NULL OR id != ?)
            AND scheduled_start_at < ?
            AND scheduled_end_at > ?
+         ORDER BY scheduled_start_at
          LIMIT 1`
       )
       .get(
@@ -58,13 +61,12 @@ export function checkSlotConflict(
       )
   );
 
-  if (overlappingBooking) {
-    return {
-      conflict: true,
-      reason: 'booked',
-      message: `${station.name} already has booking ${overlappingBooking.booking_code} during this time slot`,
-    };
-  }
+  const bookingConflict: ConflictCheckResult | undefined = overlappingBooking ? {
+    conflict: true,
+    reason: 'booked',
+    message: `${station.name} already has a booking during this time slot`,
+    blockedAtMs: Date.parse(overlappingBooking.scheduled_start_at),
+  } : undefined;
 
   // 2. Check active or paused live session on the station
   const activeSession = toPlain<SessionRecord>(
@@ -89,16 +91,50 @@ export function checkSlotConflict(
     const reqStartMs = Date.parse(params.startIso);
     const reqEndMs = Date.parse(params.endIso);
 
-    if (sessionStartMs < reqEndMs && estimatedEndMs > reqStartMs) {
+    if (sessionStartMs < reqEndMs && estimatedEndMs > reqStartMs &&
+        sessionStartMs < (bookingConflict?.blockedAtMs ?? Infinity)) {
       return {
         conflict: true,
         reason: 'occupied',
+        blockedAtMs: sessionStartMs,
         message: `${station.name} has an active live session overlapping this slot`,
       };
     }
   }
 
-  return { conflict: false };
+  return bookingConflict ?? { conflict: false };
+}
+
+export function getBookingDateRange(policy: Policies, nowMs = Date.now()) {
+  const minDate = getISTDateKey(nowMs);
+  return { minDate, maxDate: addDaysToISTDateKey(minDate, policy.booking_horizon_days) };
+}
+
+export function isBookingDateInRange(date: string, policy: Policies, nowMs: number) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const { minDate, maxDate } = getBookingDateRange(policy, nowMs);
+  return date >= minDate && date <= maxDate &&
+    getISTDateKey(parseISTDateAndTimeToUTC(date, '00:00')) === date;
+}
+
+function openingBounds(date: string, policy: Policies) {
+  return {
+    openMs: Date.parse(parseISTDateAndTimeToUTC(date, `${policy.booking_open_hour}:00`)),
+    closeMs: Date.parse(parseISTDateAndTimeToUTC(date, `${policy.booking_close_hour}:00`)),
+  };
+}
+
+export function validateBookingWindow(policy: Policies, startMs: number, endMs: number, nowMs = Date.now()) {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs <= nowMs || endMs <= startMs) {
+    return 'Select a valid future time';
+  }
+  const date = getISTDateKey(startMs);
+  if (!isBookingDateInRange(date, policy, nowMs)) return 'Date is outside the booking horizon';
+  const { openMs, closeMs } = openingBounds(date, policy);
+  if (startMs < openMs || endMs > closeMs) return 'The complete booking must fit within opening hours';
+  if ((startMs - openMs) % (policy.booking_slot_interval_minutes * 60_000) !== 0) {
+    return 'Select a start time on the configured slot interval';
+  }
 }
 
 export function getAvailableSlotsForStationDate(
@@ -108,67 +144,47 @@ export function getAvailableSlotsForStationDate(
     dateKey: string;
     durationMinutes: number;
     nowMs?: number;
+    excludeBookingId?: string;
+    partial?: boolean;
   }
 ): AvailabilitySlot[] {
   const nowMs = params.nowMs ?? Date.now();
-  const settingsRows = toPlainAll<{ key: string; value: string }>(
-    db
-      .prepare(
-        "SELECT key, value FROM settings WHERE key IN ('booking_open_hour', 'booking_close_hour')"
-      )
-      .all()
-  );
-  const settingsMap = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
-  const openHour = Math.max(0, Math.min(23, Number(settingsMap.booking_open_hour ?? 10)));
-  const closeHour = Math.max(openHour + 1, Math.min(24, Number(settingsMap.booking_close_hour ?? 23)));
+  const policy = readPolicies(db);
+  if (!isBookingDateInRange(params.dateKey, policy, nowMs)) return [];
 
-  const duration = Math.max(30, params.durationMinutes || 60);
-  const openMins = openHour * 60;
-  const closeMins = closeHour * 60;
-
+  const { openMs, closeMs } = openingBounds(params.dateKey, policy);
+  const durationMs = params.durationMinutes * 60_000;
   const slots: AvailabilitySlot[] = [];
-
-  for (let mins = openMins; mins + duration <= closeMins; mins += 30) {
-    const hh = String(Math.floor(mins / 60)).padStart(2, '0');
-    const mm = String(mins % 60).padStart(2, '0');
-    const timeHHMM = `${hh}:${mm}`;
-    const startIso = parseISTDateAndTimeToUTC(params.dateKey, timeHHMM);
-    const endIso = new Date(Date.parse(startIso) + duration * 60_000).toISOString();
+  for (let startMs = openMs; startMs < closeMs; startMs += policy.booking_slot_interval_minutes * 60_000) {
+    const endMs = startMs + durationMs;
+    if (endMs > closeMs && !params.partial) break;
+    const startIso = new Date(startMs).toISOString();
+    const endIso = new Date(endMs).toISOString();
     const label = `${formatISTTime(startIso)} – ${formatISTTime(endIso)}`;
+    const timeHHMM = istDateTimeLocalInputValue(startIso).slice(11, 16);
 
-    if (Date.parse(startIso) <= nowMs + 5 * 60_000) {
-      slots.push({
-        startIso,
-        endIso,
-        timeHHMM,
-        label,
-        available: false,
-        reason: 'past',
-      });
+    if (startMs <= nowMs) {
+      if (!params.partial) slots.push({ startIso, endIso, timeHHMM, label, available: false, reason: 'past' });
       continue;
     }
 
     const check = checkSlotConflict(db, {
-      stationId: params.stationId,
+      ...params,
       startIso,
-      endIso,
+      endIso: new Date(Math.min(endMs, closeMs)).toISOString(),
       nowMs,
     });
-
+    const freeUntilMs = check.conflict ? check.blockedAtMs ?? startMs : closeMs;
+    const continuousMinutes = Math.max(0, Math.min(endMs, closeMs, freeUntilMs) - startMs) / 60_000;
     slots.push({
       startIso,
       endIso,
       timeHHMM,
       label,
-      available: !check.conflict,
-      reason:
-        check.reason === 'maintenance' ||
-        check.reason === 'booked' ||
-        check.reason === 'occupied'
-          ? check.reason
-          : undefined,
+      available: !check.conflict && endMs <= closeMs,
+      continuousMinutes: params.partial ? continuousMinutes : undefined,
+      reason: check.reason === 'invalid' ? undefined : check.reason,
     });
   }
-
   return slots;
 }

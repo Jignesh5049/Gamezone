@@ -10,9 +10,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
 import { useCustomerPortal } from '@/context/customer-portal-context';
-import { apiFetch } from '@/lib/api-client';
+import { apiFetch, ApiError } from '@/lib/api-client';
 import { calculateRentalAmount } from '@/lib/timer';
-import { addDaysToISTDateKey, formatISTDate, formatISTTime, getISTDateKey } from '@/lib/timezone';
+import { formatISTDate, formatISTTime, getISTDateKey } from '@/lib/timezone';
 import { formatINR } from '@/lib/utils';
 import type { AvailabilitySlot, BookingRecord, PortalStation } from '@/lib/types';
 
@@ -23,6 +23,7 @@ function ReserveContent() {
 
   const [stations, setStations] = React.useState<PortalStation[]>([]);
   const [selectedStationId, setSelectedStationId] = React.useState(initialStationId);
+  const [maxDateKey, setMaxDateKey] = React.useState<string>();
   const [dateKey, setDateKey] = React.useState(() => getISTDateKey());
   const [durationMinutes, setDurationMinutes] = React.useState(60);
   const [playerCount, setPlayerCount] = React.useState(1);
@@ -35,8 +36,9 @@ function ReserveContent() {
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    apiFetch<{ stations: PortalStation[] }>('/api/portal/stations').then((res) => {
+    apiFetch<{ stations: PortalStation[]; maxDate: string }>('/api/portal/stations').then((res) => {
       setStations(res.stations);
+      setMaxDateKey(res.maxDate);
       setSelectedStationId((prev) => {
         if (
           prev &&
@@ -75,16 +77,22 @@ function ReserveContent() {
   const loadSlots = React.useCallback(async () => {
     if (!effectiveStationId || !dateKey) return;
     try {
-      const res = await apiFetch<{ slots: AvailabilitySlot[] }>(
+      const res = await apiFetch<{ slots: AvailabilitySlot[]; maxDate: string }>(
         `/api/portal/availability?stationId=${encodeURIComponent(
           effectiveStationId
         )}&date=${encodeURIComponent(dateKey)}&duration=${durationMinutes}`
       );
       setSlots(res.slots);
+      setMaxDateKey(res.maxDate);
       setSelectedSlotIso((prev) => {
         if (prev && res.slots.some((s) => s.startIso === prev && s.available)) return prev;
         return '';
       });
+    } catch (err) {
+      setSlots([]);
+      setSelectedSlotIso('');
+      if (err instanceof ApiError && err.status === 400) setDateKey(getISTDateKey());
+      setError(err instanceof Error ? err.message : 'Could not load availability');
     } finally {
       setSlotsLoading(false);
     }
@@ -93,7 +101,7 @@ function ReserveContent() {
   React.useEffect(() => {
     if (!effectiveStationId || !dateKey) return;
     let active = true;
-    apiFetch<{ slots: AvailabilitySlot[] }>(
+    apiFetch<{ slots: AvailabilitySlot[]; maxDate: string }>(
       `/api/portal/availability?stationId=${encodeURIComponent(
         effectiveStationId
       )}&date=${encodeURIComponent(dateKey)}&duration=${durationMinutes}`
@@ -101,10 +109,18 @@ function ReserveContent() {
       .then((res) => {
         if (!active) return;
         setSlots(res.slots);
+        setMaxDateKey(res.maxDate);
         setSelectedSlotIso((prev) => {
           if (prev && res.slots.some((s) => s.startIso === prev && s.available)) return prev;
           return '';
         });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSlots([]);
+        setSelectedSlotIso('');
+        if (err instanceof ApiError && err.status === 400) setDateKey(getISTDateKey());
+        setError(err instanceof Error ? err.message : 'Could not load availability');
       })
       .finally(() => {
         if (active) setSlotsLoading(false);
@@ -125,11 +141,11 @@ function ReserveContent() {
         billingIncrementMinutes: 30,
         ratePer30Min: selectedStation.rate_30min,
         ratePer60Min: selectedStation.rate_60min,
+        offerDiscountPercent: selectedStation.offer_discount_percent,
       }).baseAmount
     : 0;
 
   const todayKey = getISTDateKey();
-  const maxDateKey = addDaysToISTDateKey(todayKey, 14);
 
   const handleConfirm = async () => {
     if (!effectiveStationId || !selectedSlotIso) {

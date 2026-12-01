@@ -1,6 +1,8 @@
 'use client';
 
 import * as React from 'react';
+import { ShiftModal } from '@/components/bookings/shift-modal';
+import { PolicyModal } from '@/components/bookings/policy-modal';
 import Link from 'next/link';
 import {
   CalendarClock,
@@ -25,11 +27,10 @@ import { Button } from '@/components/ui/button';
 import { Modal } from '@/components/ui/modal';
 import { FieldLabel, Input, Select, Textarea } from '@/components/ui/input';
 import { useGameZone } from '@/context/gamezone-context';
-import { apiFetch } from '@/lib/api-client';
+import { apiFetch, ApiError } from '@/lib/api-client';
 import { isValidMobileNumber, normalizeMobileNumber, sanitizePhoneInput } from '@/lib/phone';
 import { calculateRentalAmount } from '@/lib/timer';
 import {
-  addDaysToISTDateKey,
   formatISTDate,
   formatISTDateTime,
   formatISTTime,
@@ -52,6 +53,8 @@ export default function BookingsPage() {
   const [bookings, setBookings] = React.useState<BookingRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [shiftBooking, setShiftBooking] = React.useState<BookingRecord | null>(null);
+  const [policyOpen, setPolicyOpen] = React.useState(false);
   const [detailBooking, setDetailBooking] = React.useState<BookingRecord | null>(null);
 
   // Customer-facing style booking creation state
@@ -69,6 +72,7 @@ export default function BookingsPage() {
     );
     return firstActive?.id || '';
   });
+  const [maxDateKey, setMaxDateKey] = React.useState<string>();
   const [dateKey, setDateKey] = React.useState(() => getISTDateKey());
   const [durationMinutes, setDurationMinutes] = React.useState(60);
   const [playerCount, setPlayerCount] = React.useState(1);
@@ -163,16 +167,22 @@ export default function BookingsPage() {
   const loadSlots = React.useCallback(async () => {
     if (!effectiveStationId || !dateKey) return;
     try {
-      const res = await apiFetch<{ slots: AvailabilitySlot[] }>(
+      const res = await apiFetch<{ slots: AvailabilitySlot[]; maxDate: string }>(
         `/api/portal/availability?stationId=${encodeURIComponent(
           effectiveStationId
         )}&date=${encodeURIComponent(dateKey)}&duration=${durationMinutes}`
       );
       setSlots(res.slots);
+      setMaxDateKey(res.maxDate);
       setSelectedSlotIso((prev) => {
         if (prev && res.slots.some((s) => s.startIso === prev && s.available)) return prev;
         return '';
       });
+    } catch (err) {
+      setSlots([]);
+      setSelectedSlotIso('');
+      if (err instanceof ApiError && err.status === 400) setDateKey(getISTDateKey());
+      setFormError(err instanceof Error ? err.message : 'Could not load availability');
     } finally {
       setSlotsLoading(false);
     }
@@ -181,7 +191,7 @@ export default function BookingsPage() {
   React.useEffect(() => {
     if (!effectiveStationId || !dateKey) return;
     let active = true;
-    apiFetch<{ slots: AvailabilitySlot[] }>(
+    apiFetch<{ slots: AvailabilitySlot[]; maxDate: string }>(
       `/api/portal/availability?stationId=${encodeURIComponent(
         effectiveStationId
       )}&date=${encodeURIComponent(dateKey)}&duration=${durationMinutes}`
@@ -189,10 +199,18 @@ export default function BookingsPage() {
       .then((res) => {
         if (!active) return;
         setSlots(res.slots);
+        setMaxDateKey(res.maxDate);
         setSelectedSlotIso((prev) => {
           if (prev && res.slots.some((s) => s.startIso === prev && s.available)) return prev;
           return '';
         });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSlots([]);
+        setSelectedSlotIso('');
+        if (err instanceof ApiError && err.status === 400) setDateKey(getISTDateKey());
+        setFormError(err instanceof Error ? err.message : 'Could not load availability');
       })
       .finally(() => {
         if (active) setSlotsLoading(false);
@@ -218,7 +236,6 @@ export default function BookingsPage() {
     : 0;
 
   const todayKey = getISTDateKey();
-  const maxDateKey = addDaysToISTDateKey(todayKey, 14);
   const pendingCount = bookings.filter((b) => b.status === 'pending').length;
 
   const handleConfirmBooking = async () => {
@@ -300,11 +317,13 @@ export default function BookingsPage() {
   };
 
   const handleCheckIn = async (b: BookingRecord) => {
+    const late = Boolean(b.show_up_by && Date.now() > Date.parse(b.show_up_by));
+    if (late && !window.confirm('The show-up grace period has elapsed. Approve late check-in?')) return;
     setBusyId(b.id);
     try {
       await apiFetch(`/api/bookings/${b.id}/check-in`, {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ lateArrivalConfirmed: late }),
       });
       notify(`Checked in ${b.booking_code} (${b.customer_name}) on ${b.station_name}`, 'success');
       if (confirmedBooking?.id === b.id) {
@@ -849,6 +868,9 @@ export default function BookingsPage() {
             </div>
 
             <div className="flex items-center gap-2 w-full sm:w-auto">
+              {data.staff.role === 'admin' && (
+                <Button size="sm" variant="outline" onClick={() => setPolicyOpen(true)}>Policies</Button>
+              )}
               <div className="relative flex-1 sm:w-64">
                 <Search
                   className="h-4 w-4 text-[#707973] absolute left-3 top-2.5"
@@ -941,6 +963,8 @@ export default function BookingsPage() {
                             {formatISTTime(b.scheduled_start_at)} –{' '}
                             {formatISTTime(b.scheduled_end_at)}
                           </div>
+                          {b.show_up_by && <div>Show up by {formatISTDateTime(b.show_up_by)}</div>}
+                          {b.checked_in_at && <div>Checked in {formatISTDateTime(b.checked_in_at)}</div>}
                         </td>
                         <td className="px-4 py-3 font-mono tabular-nums">
                           <div>{b.duration_minutes} min</div>
@@ -1005,6 +1029,11 @@ export default function BookingsPage() {
                                 <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
                               </Button>
                             )}
+                            {data.staff.role === 'admin' && (b.can_shift || !!b.shift_count) && (
+                              <Button size="xs" variant="outline" onClick={() => setShiftBooking(b)}>
+                                {b.can_shift ? 'Reschedule' : 'Shift history'}
+                              </Button>
+                            )}
                             <Button
                               size="xs"
                               variant="ghost"
@@ -1024,6 +1053,21 @@ export default function BookingsPage() {
           </Card>
         </div>
       )}
+
+      {policyOpen && <PolicyModal onClose={() => setPolicyOpen(false)} onSaved={() => {
+        setPolicyOpen(false);
+        void loadBookings();
+        void loadSlots();
+        void refresh();
+        notify('Policies saved', 'success');
+      }} />}
+      {shiftBooking && <ShiftModal key={shiftBooking.id} booking={shiftBooking}
+        onClose={() => setShiftBooking(null)} onShifted={() => {
+          setShiftBooking(null);
+          void loadBookings();
+          void refresh();
+          notify('Booking rescheduled', 'success');
+        }} />}
 
       {/* Booking Detail Modal */}
       <Modal

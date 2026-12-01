@@ -118,7 +118,8 @@ export function calculateRentalAmount(params: {
     if (mins <= 0) return 0;
     const fullHours = Math.floor(mins / 60);
     const remainderMins = mins % 60;
-    return fullHours * hourlyRate + (remainderMins / 30) * ratePer30Min;
+    // An incomplete hour never costs more than completing that hour.
+    return fullHours * hourlyRate + Math.min(hourlyRate, (remainderMins / 30) * ratePer30Min);
   };
 
   let billableMinutes = 0;
@@ -134,7 +135,7 @@ export function calculateRentalAmount(params: {
       const overtimeRaw = elapsedMinutes - plannedDurationMinutes;
       overtimeMinutes = Math.ceil(overtimeRaw / increment) * increment;
       billableMinutes = plannedDurationMinutes + overtimeMinutes;
-      overtimeAmount = Math.round(priceForMinutes(overtimeMinutes));
+      overtimeAmount = Math.round(priceForMinutes(billableMinutes)) - plannedAmount;
     }
   } else {
     billableMinutes =

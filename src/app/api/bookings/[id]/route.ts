@@ -42,13 +42,13 @@ export async function PATCH(
   const { id } = await ctx.params;
 
   try {
-    const body = (await req.json()) as {
+    const body = (await req.json().catch(() => null)) as {
       status?: BookingStatus;
       reason?: string;
-    };
+    } | null;
 
     const allowed: BookingStatus[] = ['confirmed', 'rejected', 'cancelled'];
-    if (!body.status || !allowed.includes(body.status)) {
+    if (!body?.status || !allowed.includes(body.status) || (body.reason !== undefined && typeof body.reason !== 'string')) {
       return NextResponse.json(
         { error: 'Status must be confirmed, rejected, or cancelled' },
         { status: 400 }
@@ -61,14 +61,12 @@ export async function PATCH(
       );
       if (!b) return { error: 'Booking not found', status: 404 as const };
 
-      if (b.status === 'checked_in' || b.status === 'completed') {
-        return {
-          error: `Booking is already ${b.status.replace('_', ' ')}`,
-          status: 409 as const,
-        };
+      const canTransition = b.status === 'pending' || (b.status === 'confirmed' && body.status === 'cancelled');
+      if (!canTransition || b.session_id) {
+        return { error: `Cannot mark a ${b.status} booking as ${body.status}`, status: 409 as const };
       }
 
-      if (body.status === 'confirmed' && b.status === 'pending') {
+      if (body.status === 'confirmed') {
         const conflict = checkSlotConflict(db, {
           stationId: b.station_id,
           startIso: b.scheduled_start_at,

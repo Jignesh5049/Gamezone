@@ -404,156 +404,141 @@ const V2_SCHEMA_SQL = `
 `;
 
 function ensureMigratedAndSeeded(db: DatabaseSyncType): void {
-  let migrated = false;
+  db.exec('BEGIN IMMEDIATE');
   try {
-    const hasSettings = db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'")
-      .get() as { name?: string } | undefined;
-    if (hasSettings?.name) {
-      const flag = db
-        .prepare("SELECT value FROM settings WHERE key = 'migration_v2_seven_stations'")
-        .get() as { value?: string } | undefined;
-      migrated = flag?.value === '1';
-    }
-  } catch {
-    migrated = false;
-  }
-
-  if (migrated) {
-    // Ensure all tables/indexes exist idempotently
+    const existing = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
+    ).get();
     db.exec(V2_SCHEMA_SQL);
-    return;
-  }
-
-  const nowIso = new Date().toISOString();
-
-  db.exec('PRAGMA foreign_keys = OFF;');
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    const dropOrder = [
-      'loyalty_redemptions',
-      'loyalty_rewards',
-      'loyalty_monthly_progress',
-      'otp_verifications',
-      'customer_accounts',
-      'payments',
-      'session_events',
-      'bookings',
-      'sessions',
-      'maintenance_records',
-      'expenses',
-      'activity_logs',
-      'pricing_rules',
-      'gaming_stations',
-      'game_categories',
-      'customers',
-      'staff',
-      'users',
-      'settings',
-    ];
-    for (const tbl of dropOrder) {
-      db.exec(`DROP TABLE IF EXISTS ${tbl};`);
-    }
-
-    db.exec(V2_SCHEMA_SQL);
-
-    // Seed staff accounts
-    const insertUser = db.prepare(
-      `INSERT INTO users (id, email, password_hash, full_name, is_active, created_at)
-       VALUES (?, ?, ?, ?, 1, ?)`
-    );
-    const insertStaff = db.prepare(
-      `INSERT INTO staff (id, user_id, role, phone, pin_code, is_active, created_at)
-       VALUES (?, ?, ?, ?, ?, 1, ?)`
-    );
-
-    insertUser.run('usr_owner', 'owner@gamezone.in', hashPassword('demo123'), 'BookMyZone Owner', nowIso);
-    insertStaff.run('stf_owner', 'usr_owner', 'admin', '+919876500000', '1234', nowIso);
-
-    insertUser.run('usr_admin', 'admin@gamezone.in', hashPassword('admin123'), 'Arjun Mehta', nowIso);
-    insertStaff.run('stf_admin', 'usr_admin', 'admin', '+919876500001', '5678', nowIso);
-
-    // Seed 4 Categories for the 7 exact stations
-    const insertCat = db.prepare(
-      `INSERT INTO game_categories (id, name, slug, icon, description, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    );
-    insertCat.run('cat_ps5', 'PlayStation 5', 'playstation-5', 'gamepad-2', '4K HDR DualSense console bays', 1, nowIso);
-    insertCat.run('cat_pc', 'PC Gaming', 'pc-gaming', 'monitor', 'High-refresh RTX gaming rig', 2, nowIso);
-    insertCat.run(
-      'cat_sim',
-      'PC Steering Wheel',
-      'pc-steering-wheel',
-      'gauge',
-      'Force-feedback racing simulator rig',
-      3,
-      nowIso
-    );
-    insertCat.run('cat_vr', 'VR Headset', 'vr-headset', 'glasses', 'Room-scale virtual reality station', 4, nowIso);
-
-    // Seed ONLY the 7 exact gaming stations
-    const insertStation = db.prepare(
-      `INSERT INTO gaming_stations
-       (id, category_id, name, code, status, equipment_model, purchase_date, purchase_cost, notes, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const stationsSeed: Array<[string, string, string, string, string, string, number, string, number]> = [
-      ['stn_ps5_1', 'cat_ps5', 'PS5 Station 01', 'PS5-01', 'Sony PlayStation 5 + 4K OLED 55"', '2025-06-10', 62000, 'Bay 1 · Up to 4 players', 1],
-      ['stn_ps5_2', 'cat_ps5', 'PS5 Station 02', 'PS5-02', 'Sony PlayStation 5 + 4K OLED 55"', '2025-06-10', 62000, 'Bay 2 · Up to 4 players', 2],
-      ['stn_ps5_3', 'cat_ps5', 'PS5 Station 03', 'PS5-03', 'Sony PlayStation 5 + 4K QLED 55"', '2025-09-15', 64000, 'Bay 3 · Up to 4 players', 3],
-      ['stn_ps5_4', 'cat_ps5', 'PS5 Station 04', 'PS5-04', 'Sony PlayStation 5 + 4K QLED 55"', '2025-09-15', 64000, 'Bay 4 · Up to 4 players', 4],
-      ['stn_pc_1', 'cat_pc', 'PC Station 01', 'PC-01', 'RTX 4070 Super · 240Hz 27" IPS', '2025-07-01', 145000, 'Competitive esports desk', 5],
-      ['stn_sim_1', 'cat_sim', 'PC with Steering Wheel Station 01', 'SIM-01', 'Logitech G923 + Racing Cockpit + Triple Display', '2025-08-12', 185000, 'Force-feedback sim racing cockpit', 6],
-      ['stn_vr_1', 'cat_vr', 'VR Headset Station 01', 'VR-01', 'Meta Quest 3 + PCVR Link Arena', '2025-10-05', 75000, 'Dedicated padded VR play bay', 7],
-    ];
-    for (const s of stationsSeed) {
-      insertStation.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], nowIso, nowIso);
-    }
-
-    // Seed 4 default category pricing rules
-    const insertRule = db.prepare(
-      `INSERT INTO pricing_rules
-       (id, category_id, station_id, name, rate_30min, rate_60min, custom_hourly_rate, default_billing_mode, billing_increment_minutes, offer_label, offer_discount_percent, is_active, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, 'fixed', 30, NULL, 0, 1, ?, ?)`
-    );
-    insertRule.run('pr_ps5', 'cat_ps5', 'PS5 Standard Rate', 100, 180, 180, nowIso, nowIso);
-    insertRule.run('pr_pc', 'cat_pc', 'PC Gaming Standard Rate', 80, 150, 150, nowIso, nowIso);
-    insertRule.run('pr_sim', 'cat_sim', 'Steering Wheel Sim Rate', 150, 280, 280, nowIso, nowIso);
-    insertRule.run('pr_vr', 'cat_vr', 'VR Headset Standard Rate', 180, 320, 320, nowIso, nowIso);
-
-    // Seed Settings
-    const insertSetting = db.prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)`
-    );
-    const defaultSettings: Array<[string, string]> = [
-      ['zone_name', 'BookMyZone'],
-      ['zone_address', '2nd Floor, Horizon Arcade, Ahmedabad'],
-      ['zone_phone', '+91 98765 00000'],
-      ['warning_minutes', '10'],
-      ['critical_minutes', '5'],
-      ['sound_alerts', 'true'],
-      ['default_billing_mode', 'fixed'],
-      ['receipt_footer', 'Thank you for playing at BookMyZone'],
-      ['loyalty_target_minutes', '420'],
-      ['loyalty_reward_minutes', '180'],
-      ['booking_open_hour', '10'],
-      ['booking_close_hour', '23'],
-      ['cancellation_cutoff_minutes', '30'],
-      ['migration_v2_seven_stations', '1'],
-    ];
-    for (const [k, v] of defaultSettings) {
-      insertSetting.run(k, v, nowIso);
-    }
-
-    db.exec('COMMIT;');
+    db.exec(BOOKING_POLICY_MIGRATION_SQL);
+    if (!existing) seedNewDatabase(db);
+    db.exec('COMMIT');
   } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {
-      // ignore rollback errors
-    }
+    db.exec('ROLLBACK');
     throw err;
-  } finally {
-    db.exec('PRAGMA foreign_keys = ON;');
   }
+}
+
+const BOOKING_POLICY_MIGRATION_SQL = `
+  CREATE TABLE IF NOT EXISTS booking_shifts (
+    id TEXT PRIMARY KEY,
+    booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE RESTRICT,
+    previous_station_id TEXT NOT NULL,
+    new_station_id TEXT NOT NULL,
+    previous_start_at TEXT NOT NULL,
+    previous_end_at TEXT NOT NULL,
+    new_start_at TEXT NOT NULL,
+    new_end_at TEXT NOT NULL,
+    initiator_type TEXT NOT NULL CHECK (initiator_type IN ('admin', 'customer')),
+    initiator_id TEXT NOT NULL,
+    shifted_at TEXT NOT NULL,
+    reason TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_booking_shifts_booking ON booking_shifts(booking_id, shifted_at);
+  CREATE TRIGGER IF NOT EXISTS booking_shifts_no_replace BEFORE INSERT ON booking_shifts
+    WHEN EXISTS (SELECT 1 FROM booking_shifts WHERE id = NEW.id)
+    BEGIN SELECT RAISE(ABORT, 'Booking shift history is immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS booking_shifts_no_update BEFORE UPDATE ON booking_shifts
+    BEGIN SELECT RAISE(ABORT, 'Booking shift history is immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS booking_shifts_no_delete BEFORE DELETE ON booking_shifts
+    BEGIN SELECT RAISE(ABORT, 'Booking shift history is immutable'); END;
+  CREATE TABLE IF NOT EXISTS loyalty_month_policies (
+    month_key TEXT PRIMARY KEY,
+    target_minutes INTEGER NOT NULL CHECK (target_minutes > 0),
+    reward_minutes INTEGER NOT NULL CHECK (reward_minutes > 0)
+  );
+  INSERT OR IGNORE INTO loyalty_month_policies (month_key, target_minutes, reward_minutes)
+    SELECT DISTINCT month_key, 420, 180 FROM loyalty_monthly_progress;
+`;
+
+function seedNewDatabase(db: DatabaseSyncType): void {
+  const nowIso = new Date().toISOString();
+  // Seed staff accounts
+  const insertUser = db.prepare(
+    `INSERT INTO users (id, email, password_hash, full_name, is_active, created_at)
+     VALUES (?, ?, ?, ?, 1, ?)`
+  );
+  const insertStaff = db.prepare(
+    `INSERT INTO staff (id, user_id, role, phone, pin_code, is_active, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?)`
+  );
+
+  insertUser.run('usr_owner', 'owner@gamezone.in', hashPassword('demo123'), 'BookMyZone Owner', nowIso);
+  insertStaff.run('stf_owner', 'usr_owner', 'admin', '+919876500000', '1234', nowIso);
+
+  insertUser.run('usr_admin', 'admin@gamezone.in', hashPassword('admin123'), 'Arjun Mehta', nowIso);
+  insertStaff.run('stf_admin', 'usr_admin', 'admin', '+919876500001', '5678', nowIso);
+
+  // Seed 4 Categories for the 7 exact stations
+  const insertCat = db.prepare(
+    `INSERT INTO game_categories (id, name, slug, icon, description, sort_order, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  insertCat.run('cat_ps5', 'PlayStation 5', 'playstation-5', 'gamepad-2', '4K HDR DualSense console bays', 1, nowIso);
+  insertCat.run('cat_pc', 'PC Gaming', 'pc-gaming', 'monitor', 'High-refresh RTX gaming rig', 2, nowIso);
+  insertCat.run(
+    'cat_sim',
+    'PC Steering Wheel',
+    'pc-steering-wheel',
+    'gauge',
+    'Force-feedback racing simulator rig',
+    3,
+    nowIso
+  );
+  insertCat.run('cat_vr', 'VR Headset', 'vr-headset', 'glasses', 'Room-scale virtual reality station', 4, nowIso);
+
+  // Seed ONLY the 7 exact gaming stations
+  const insertStation = db.prepare(
+    `INSERT INTO gaming_stations
+     (id, category_id, name, code, status, equipment_model, purchase_date, purchase_cost, notes, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?)`
+  );
+  const stationsSeed: Array<[string, string, string, string, string, string, number, string, number]> = [
+    ['stn_ps5_1', 'cat_ps5', 'PS5 Station 01', 'PS5-01', 'Sony PlayStation 5 + 4K OLED 55"', '2025-06-10', 62000, 'Bay 1 · Up to 4 players', 1],
+    ['stn_ps5_2', 'cat_ps5', 'PS5 Station 02', 'PS5-02', 'Sony PlayStation 5 + 4K OLED 55"', '2025-06-10', 62000, 'Bay 2 · Up to 4 players', 2],
+    ['stn_ps5_3', 'cat_ps5', 'PS5 Station 03', 'PS5-03', 'Sony PlayStation 5 + 4K QLED 55"', '2025-09-15', 64000, 'Bay 3 · Up to 4 players', 3],
+    ['stn_ps5_4', 'cat_ps5', 'PS5 Station 04', 'PS5-04', 'Sony PlayStation 5 + 4K QLED 55"', '2025-09-15', 64000, 'Bay 4 · Up to 4 players', 4],
+    ['stn_pc_1', 'cat_pc', 'PC Station 01', 'PC-01', 'RTX 4070 Super · 240Hz 27" IPS', '2025-07-01', 145000, 'Competitive esports desk', 5],
+    ['stn_sim_1', 'cat_sim', 'PC with Steering Wheel Station 01', 'SIM-01', 'Logitech G923 + Racing Cockpit + Triple Display', '2025-08-12', 185000, 'Force-feedback sim racing cockpit', 6],
+    ['stn_vr_1', 'cat_vr', 'VR Headset Station 01', 'VR-01', 'Meta Quest 3 + PCVR Link Arena', '2025-10-05', 75000, 'Dedicated padded VR play bay', 7],
+  ];
+  for (const s of stationsSeed) {
+    insertStation.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], nowIso, nowIso);
+  }
+
+  // Seed 4 default category pricing rules
+  const insertRule = db.prepare(
+    `INSERT INTO pricing_rules
+     (id, category_id, station_id, name, rate_30min, rate_60min, custom_hourly_rate, default_billing_mode, billing_increment_minutes, offer_label, offer_discount_percent, is_active, created_at, updated_at)
+     VALUES (?, ?, NULL, ?, ?, ?, ?, 'fixed', 30, NULL, 0, 1, ?, ?)`
+  );
+  insertRule.run('pr_ps5', 'cat_ps5', 'PS5 Standard Rate', 100, 180, 180, nowIso, nowIso);
+  insertRule.run('pr_pc', 'cat_pc', 'PC Gaming Standard Rate', 80, 150, 150, nowIso, nowIso);
+  insertRule.run('pr_sim', 'cat_sim', 'Steering Wheel Sim Rate', 150, 280, 280, nowIso, nowIso);
+  insertRule.run('pr_vr', 'cat_vr', 'VR Headset Standard Rate', 180, 320, 320, nowIso, nowIso);
+
+  // Seed Settings
+  const insertSetting = db.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)`
+  );
+  const defaultSettings: Array<[string, string]> = [
+    ['zone_name', 'BookMyZone'],
+    ['zone_address', '2nd Floor, Horizon Arcade, Ahmedabad'],
+    ['zone_phone', '+91 98765 00000'],
+    ['warning_minutes', '10'],
+    ['critical_minutes', '5'],
+    ['sound_alerts', 'true'],
+    ['default_billing_mode', 'fixed'],
+    ['receipt_footer', 'Thank you for playing at BookMyZone'],
+    ['loyalty_target_minutes', '420'],
+    ['loyalty_reward_minutes', '180'],
+    ['booking_open_hour', '10'],
+    ['booking_close_hour', '23'],
+    ['cancellation_cutoff_minutes', '30'],
+    ['migration_v2_seven_stations', '1'],
+  ];
+  for (const [k, v] of defaultSettings) {
+    insertSetting.run(k, v, nowIso);
+  }
+
 }

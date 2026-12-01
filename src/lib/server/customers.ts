@@ -1,3 +1,4 @@
+import { readLoyaltyMonthPolicy, readPolicies, type Policies } from './policies';
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { toPlain, toPlainAll } from './db';
@@ -130,15 +131,15 @@ export function getCustomerFreeBalance(db: DatabaseSync, customerId: string): Cu
   };
 }
 
-export function deriveLoyaltyStatus(params: {
+function deriveLoyaltyStatus(policy: Policies, params: {
   totalVisits: number;
   remainingFreeMinutes: number;
   freeMinutesEarned: number;
   currentMonthPaidMinutes: number;
 }): CustomerLoyaltyStatus {
-  if (params.freeMinutesEarned >= 360 || params.totalVisits >= 10) return 'VIP';
+  if (params.freeMinutesEarned >= policy.loyalty_vip_earned_minutes || params.totalVisits >= policy.loyalty_vip_visits) return 'VIP';
   if (params.remainingFreeMinutes > 0) return 'Reward Unlocked';
-  if (params.totalVisits >= 3 || params.currentMonthPaidMinutes >= 180) return 'Regular';
+  if (params.totalVisits >= policy.loyalty_regular_visits || params.currentMonthPaidMinutes >= policy.loyalty_regular_paid_minutes) return 'Regular';
   if (params.totalVisits >= 1) return 'Active';
   return 'New';
 }
@@ -234,12 +235,14 @@ export function listCustomerSummaries(
       .all(monthKey, monthKey)
   );
 
+  const policies = readPolicies(db);
+  const { targetMinutes, rewardMinutes } = readLoyaltyMonthPolicy(db, monthKey);
   const mapped: CustomerProfileSummary[] = rows.map((r) => {
     const remainingFree = Math.max(
       0,
       Number(r.free_minutes_earned) - Number(r.free_minutes_used) - Number(r.free_minutes_reserved)
     );
-    const loyalty_status = deriveLoyaltyStatus({
+    const loyalty_status = deriveLoyaltyStatus(policies, {
       totalVisits: Number(r.total_visits),
       remainingFreeMinutes: remainingFree,
       freeMinutesEarned: Number(r.free_minutes_earned),
@@ -263,6 +266,8 @@ export function listCustomerSummaries(
       free_minutes_reserved: Number(r.free_minutes_reserved),
       remaining_free_minutes: remainingFree,
       current_month_key: monthKey,
+      loyalty_target_minutes: targetMinutes,
+      loyalty_reward_minutes: rewardMinutes,
       current_month_paid_minutes: Number(r.current_month_paid_minutes),
       current_month_milestones: Number(r.current_month_milestones),
       loyalty_status,

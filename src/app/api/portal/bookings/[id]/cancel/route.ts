@@ -1,7 +1,8 @@
+import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
 import { toPlain, withTransaction } from '@/lib/server/db';
 import { logActivity, requireCustomerAuth } from '@/lib/server/auth';
-import { getAllSettings } from '@/lib/server/queries';
+import { readPolicies } from '@/lib/server/policies';
 import type { BookingRecord } from '@/lib/types';
 
 export async function POST(
@@ -13,13 +14,11 @@ export async function POST(
 
   const { id } = await ctx.params;
 
-  let reason = 'Cancelled by customer online';
-  try {
-    const body = (await req.json()) as { reason?: string };
-    if (body.reason?.trim()) reason = body.reason.trim();
-  } catch {
-    // optional body
-  }
+  const raw = await req.text();
+  const input = z.object({ reason: z.string().trim().max(500).optional() })
+    .safeParse(raw ? await new Response(raw).json().catch(() => null) : {});
+  if (!input.success) return NextResponse.json({ error: 'Invalid cancellation reason' }, { status: 400 });
+  const reason = input.data.reason || 'Cancelled by customer online';
 
   const result = withTransaction((db) => {
     const b = toPlain<BookingRecord>(
@@ -36,8 +35,7 @@ export async function POST(
       };
     }
 
-    const settings = getAllSettings(db);
-    const cutoffMins = Number(settings.cancellation_cutoff_minutes ?? 30);
+    const cutoffMins = readPolicies(db).cancellation_cutoff_minutes;
     const msUntilStart = Date.parse(b.scheduled_start_at) - Date.now();
     if (msUntilStart < cutoffMins * 60_000) {
       return {

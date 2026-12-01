@@ -41,7 +41,7 @@ export default function LoyaltyPage() {
             Loyalty program
           </h1>
           <p className="text-sm text-[#525B55] mt-1">
-            7 paid gameplay hours in a calendar month (IST) unlocks 3 free gameplay hours
+            {loyalty && `Play ${formatMinutesReadable(loyalty.targetMinutes)} in a calendar month (IST) to earn ${formatMinutesReadable(loyalty.rewardMinutes)} free`}
           </p>
         </div>
 
