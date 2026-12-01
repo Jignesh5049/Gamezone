@@ -20,6 +20,7 @@ interface PortalStationsResponse {
   zonePhone: string;
   openHour: number;
   closeHour: number;
+  loyalty: { targetMinutes: number; rewardMinutes: number };
   stations: PortalStation[];
 }
 
@@ -34,6 +35,8 @@ export default function PortalHomePage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const targetMinutes = customer?.loyalty_target_minutes ?? info?.loyalty.targetMinutes;
+  const rewardMinutes = customer?.loyalty_reward_minutes ?? info?.loyalty.rewardMinutes;
   const stations = info?.stations ?? [];
   const availableCount = stations.filter((s) => s.status === 'available').length;
 
@@ -95,23 +98,24 @@ export default function PortalHomePage() {
               </div>
               {customer && (
                 <span className="font-mono text-xs text-[#7EC49E] tabular-nums">
-                  {formatHoursDecimal(customer.current_month_paid_minutes)} / 7h
+                  {formatHoursDecimal(customer.current_month_paid_minutes)} / {formatHoursDecimal(customer.loyalty_target_minutes)}h
                 </span>
               )}
             </div>
-            <div className="text-lg font-medium text-[#F2EFE7]">
-              Play 7 hours, get 3 hours free
-            </div>
+            {targetMinutes && rewardMinutes && (
+              <p className="text-lg font-medium text-[#F2EFE7]">
+                Play {formatHoursDecimal(targetMinutes)}h, get {formatHoursDecimal(rewardMinutes)}h free
+              </p>
+            )}
             {customer ? (
               <LoyaltyHourBars
                 paidMinutes={customer.current_month_paid_minutes}
-                targetMinutes={420}
+                targetMinutes={customer.loyalty_target_minutes}
                 variant="dark"
               />
             ) : (
               <p className="text-xs text-[#B4BCB5] leading-relaxed">
-                Complete 7 paid gameplay hours in a calendar month to earn 3 free hours usable
-                across any available station
+                Earn free gameplay by playing during the same calendar month.
               </p>
             )}
             <div className="pt-1 text-xs font-mono text-[#8B958D]">

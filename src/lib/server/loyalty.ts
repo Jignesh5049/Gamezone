@@ -11,18 +11,9 @@ import type {
   StaffProfile,
 } from '@/lib/types';
 
-export const LOYALTY_TARGET_MINUTES = 420; // 7 hours paid gameplay per IST calendar month
-export const LOYALTY_REWARD_MINUTES = 180; // 3 hours free gameplay per milestone
+import { readLoyaltyMonthPolicy } from './policies';
 
-/**
- * Credits loyalty progress and issues 3-hour free rewards for a completed, paid session.
- * MUST be invoked inside an active `BEGIN IMMEDIATE` transaction.
- * Enforces:
- * - Only completed, paid, non-free sessions count (`status='completed'`, `session_type='paid'`, `payment_status='paid'`)
- * - Idempotent via `sessions.loyalty_credited` and `UNIQUE(milestone_key)`
- * - Calendar month calculated in Asia/Kolkata (`started_at`)
- * - Supports crossing 7h, 14h, 21h, etc. in a single month
- */
+// Credit completed, fully paid sessions inside the caller's write transaction.
 export function creditLoyaltyForPaidSession(
   db: DatabaseSync,
   sessionId: string,
@@ -46,6 +37,10 @@ export function creditLoyaltyForPaidSession(
 
   const monthKey = getISTMonthKey(session.started_at);
   const nowIso = new Date().toISOString();
+  const { targetMinutes, rewardMinutes } = readLoyaltyMonthPolicy(db, monthKey);
+  db.prepare(
+    'INSERT OR IGNORE INTO loyalty_month_policies (month_key, target_minutes, reward_minutes) VALUES (?, ?, ?)'
+  ).run(monthKey, targetMinutes, rewardMinutes);
 
   const existingProgress = toPlain<{
     id: string;
@@ -63,7 +58,7 @@ export function creditLoyaltyForPaidSession(
 
   const prevPaidMinutes = existingProgress ? Number(existingProgress.paid_minutes) : 0;
   const newPaidMinutes = prevPaidMinutes + Number(session.billable_minutes);
-  const targetMilestones = Math.floor(newPaidMinutes / LOYALTY_TARGET_MINUTES);
+  const targetMilestones = Math.floor(newPaidMinutes / targetMinutes);
 
   if (existingProgress) {
     db.prepare(
@@ -92,10 +87,10 @@ export function creditLoyaltyForPaidSession(
 
   const unlockedRewards: LoyaltyRewardRecord[] = [];
 
-  for (let m = 1; m <= targetMilestones; m++) {
+  for (let m = (existingProgress?.milestones_awarded ?? 0) + 1; m <= targetMilestones; m++) {
     const milestoneKey = `${session.customer_id}:${monthKey}:m${m}`;
     const rewardId = `rew_${crypto.randomUUID().slice(0, 12)}`;
-    const qualifyingMinutes = m * LOYALTY_TARGET_MINUTES;
+    const qualifyingMinutes = m * targetMinutes;
 
     const info = db
       .prepare(
@@ -110,7 +105,7 @@ export function creditLoyaltyForPaidSession(
         m,
         milestoneKey,
         qualifyingMinutes,
-        LOYALTY_REWARD_MINUTES,
+        rewardMinutes,
         session.id,
         session.ended_at || nowIso,
         nowIso
@@ -137,12 +132,12 @@ export function creditLoyaltyForPaidSession(
           actorStaff?.fullName ?? 'Loyalty Engine',
           actorStaff?.role ?? 'system',
           rewardId,
-          `${customerRow?.full_name || 'Customer'} unlocked 3h free gameplay (${monthKey} · Milestone #${m})`,
+          `${customerRow?.full_name || 'Customer'} unlocked ${rewardMinutes} minutes of free gameplay (${monthKey} · Milestone #${m})`,
           JSON.stringify({
             customerId: session.customer_id,
             monthKey,
             milestoneIndex: m,
-            awardedMinutes: LOYALTY_REWARD_MINUTES,
+            awardedMinutes: rewardMinutes,
           }),
           nowIso
         );
@@ -168,6 +163,7 @@ export function buildLoyaltyDashboard(
   requestedMonthKey?: string
 ): LoyaltyDashboardPayload {
   const monthKey = requestedMonthKey || getISTMonthKey();
+  const { targetMinutes, rewardMinutes } = readLoyaltyMonthPolicy(db, monthKey);
   const customers = listCustomerSummaries(db, { monthKey });
 
   const customersEarnedThisMonthRow = toPlain<{ cnt: number }>(
@@ -202,13 +198,13 @@ export function buildLoyaltyDashboard(
     .map((c) => {
       const paidMins = c.current_month_paid_minutes;
       const milestones = c.current_month_milestones;
-      const nextMilestone = (milestones + 1) * LOYALTY_TARGET_MINUTES;
-      const currentBandMinutes = paidMins % LOYALTY_TARGET_MINUTES;
+      const nextMilestone = (milestones + 1) * targetMinutes;
+      const currentBandMinutes = paidMins % targetMinutes;
       const progressPercent =
         milestones > 0 && currentBandMinutes === 0
           ? 100
-          : Math.min(100, Math.floor((paidMins / LOYALTY_TARGET_MINUTES) * 100));
-      const completedThisMonth = paidMins >= LOYALTY_TARGET_MINUTES;
+          : Math.min(100, Math.floor((paidMins / targetMinutes) * 100));
+      const completedThisMonth = paidMins >= targetMinutes;
 
       return {
         customer_id: c.id,
@@ -273,8 +269,8 @@ export function buildLoyaltyDashboard(
   return {
     monthKey,
     monthLabel: formatISTMonthLabel(monthKey),
-    targetMinutes: LOYALTY_TARGET_MINUTES,
-    rewardMinutes: LOYALTY_REWARD_MINUTES,
+    targetMinutes,
+    rewardMinutes,
     summary: {
       totalMembers: customers.length,
       customersEarnedThisMonth: Number(customersEarnedThisMonthRow?.cnt ?? 0),

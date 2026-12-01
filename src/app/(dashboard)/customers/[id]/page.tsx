@@ -102,7 +102,7 @@ export default function CustomerDetailPage({
   }
 
   const c = detail.customer;
-  const monthTarget = 420;
+  const monthTarget = c.loyalty_target_minutes;
   const monthPct = Math.min(100, Math.round((c.current_month_paid_minutes / monthTarget) * 100));
 
   return (
@@ -197,11 +197,11 @@ export default function CustomerDetailPage({
             <p className="text-xs text-[#525B55] mt-1">
               {c.current_month_milestones > 0
                 ? `Earned ${c.current_month_milestones} reward milestone(s) this month (${c.current_month_milestones * 3} free hours)`
-                : 'Complete 7 paid gameplay hours in a calendar month to earn 3 free hours'}
+                : `Play ${formatMinutesReadable(monthTarget)} in a month to earn ${formatMinutesReadable(c.loyalty_reward_minutes)} free`}
             </p>
           </div>
           <div className="font-mono text-lg font-medium text-[#285943] tabular-nums">
-            {formatHoursDecimal(c.current_month_paid_minutes)} / 7 hrs ({monthPct}%)
+            {formatHoursDecimal(c.current_month_paid_minutes)} / {formatHoursDecimal(monthTarget)} hrs ({monthPct}%)
           </div>
         </div>
         <div className="mt-3 h-2 w-full rounded-full bg-[#1E2420]/10 overflow-hidden">

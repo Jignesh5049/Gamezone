@@ -5,14 +5,15 @@ import { cn } from '@/lib/utils';
 
 export function LoyaltyHourBars({
   paidMinutes,
-  targetMinutes = 420,
+  targetMinutes,
   variant = 'light',
 }: {
   paidMinutes: number;
-  targetMinutes?: number;
+  targetMinutes: number;
   variant?: 'light' | 'dark';
 }) {
-  const totalHours = Math.max(1, Math.round(targetMinutes / 60));
+  const segmentMinutes = Math.max(60, Math.ceil(targetMinutes / (7 * 60)) * 60);
+  const segments = Math.ceil(targetMinutes / segmentMinutes);
   const completedBands = Math.floor(paidMinutes / targetMinutes);
   const cycleMinutes =
     paidMinutes > 0 && paidMinutes % targetMinutes === 0 && completedBands > 0
@@ -22,18 +23,20 @@ export function LoyaltyHourBars({
   const isDark = variant === 'dark';
 
   return (
-    <div className="space-y-1.5" aria-label={`Monthly loyalty progress: ${totalHours} hour segments`}>
-      <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
-        {Array.from({ length: totalHours }, (_, i) => {
-          const hourMinutes = Math.max(0, Math.min(60, cycleMinutes - i * 60));
-          const fillPct = Math.round((hourMinutes / 60) * 100);
-          const completed = hourMinutes >= 60;
-          const inProgress = hourMinutes > 0 && hourMinutes < 60;
+    <div className="space-y-1.5" aria-label={`Monthly loyalty progress: ${segments} segments`}>
+      <div className="grid gap-1.5 sm:gap-2" style={{ gridTemplateColumns: `repeat(${segments}, minmax(0, 1fr))` }}>
+        {Array.from({ length: segments }, (_, i) => {
+          const capacity = Math.min(segmentMinutes, targetMinutes - i * segmentMinutes);
+          const filledMinutes = Math.max(0, Math.min(capacity, cycleMinutes - i * segmentMinutes));
+          const fillPct = Math.round((filledMinutes / capacity) * 100);
+          const completed = filledMinutes === capacity;
+          const inProgress = filledMinutes > 0 && !completed;
+          const endMinutes = i * segmentMinutes + capacity;
 
           return (
             <div
               key={i}
-              title={`Hour ${i + 1}: ${hourMinutes} / 60 min`}
+              title={`${filledMinutes} / ${capacity} min`}
               className="flex flex-col items-center gap-1"
             >
               <div
@@ -72,7 +75,7 @@ export function LoyaltyHourBars({
                         : 'text-[#707973]'
                 )}
               >
-                {i + 1}h
+                {endMinutes % 60 ? `${endMinutes}m` : `${endMinutes / 60}h`}
               </span>
             </div>
           );

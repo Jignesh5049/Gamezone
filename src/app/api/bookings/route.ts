@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb, toPlain, withTransaction } from '@/lib/server/db';
 import { logActivity, requireStaffAuth } from '@/lib/server/auth';
-import { checkSlotConflict } from '@/lib/server/availability';
+import { z } from 'zod';
+import { bookingManagementFields } from '@/lib/server/booking-management';
+import { readPolicies } from '@/lib/server/policies';
+import { checkSlotConflict, validateBookingWindow } from '@/lib/server/availability';
 import { findOrCreateCustomer } from '@/lib/server/customers';
 import { generateCode, getEffectivePricingForStation, listBookings } from '@/lib/server/queries';
 import { calculateRentalAmount } from '@/lib/timer';
@@ -19,7 +22,7 @@ export async function GET(req: NextRequest) {
     status: sp.get('status') || 'all',
     search: sp.get('search') || '',
   });
-  return NextResponse.json({ bookings });
+  return NextResponse.json({ bookings: bookingManagementFields(db, bookings, auth.staff.role === 'admin' ? 'admin' : 'staff') });
 }
 
 export async function POST(req: NextRequest) {
@@ -27,66 +30,32 @@ export async function POST(req: NextRequest) {
   if ('error' in auth) return auth.error;
 
   try {
-    const body = (await req.json()) as {
-      stationIds?: string[];
-      customerName?: string;
-      customerMobile?: string;
-      playerCount?: number;
-      scheduledStartAt?: string;
-      durationMinutes?: number;
-      notes?: string | null;
-    };
-
-    const stationIds = Array.isArray(body.stationIds) ? body.stationIds.filter(Boolean) : [];
-    if (stationIds.length === 0) {
-      return NextResponse.json({ error: 'Select at least one station' }, { status: 400 });
+    const input = z.object({
+      stationIds: z.array(z.string().min(1)).min(1).refine((ids) => new Set(ids).size === ids.length, 'Select each station once'),
+      customerName: z.string().trim().min(1),
+      customerMobile: z.string(),
+      durationMinutes: z.number().int().min(15).max(1440).default(60),
+      playerCount: z.number().int().min(1).max(4).default(1),
+      scheduledStartAt: z.iso.datetime({ offset: true }),
+      notes: z.string().nullish(),
+    }).safeParse(await req.json().catch(() => null));
+    if (!input.success) {
+      return NextResponse.json({ error: input.error.issues[0].message }, { status: 400 });
     }
+    const body = input.data;
 
-    const customerName = (body.customerName || '').trim();
-    const customerMobile = normalizeMobileNumber(body.customerMobile || '');
-    if (!customerName) {
-      return NextResponse.json({ error: 'Customer name is required' }, { status: 400 });
-    }
+    const { stationIds, customerName, durationMinutes, playerCount } = body;
+    const customerMobile = normalizeMobileNumber(body.customerMobile);
     if (!isValidMobileNumber(customerMobile)) {
-      return NextResponse.json(
-        { error: 'Valid 10-digit mobile number is required' },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: 'Valid 10-digit mobile number is required' }, { status: 400 });
     }
-
-    const playerCount = Number(body.playerCount ?? 1);
-    if (!Number.isInteger(playerCount) || playerCount < 1 || playerCount > 4) {
-      return NextResponse.json(
-        { error: 'Number of players must be between 1 and 4' },
-        { status: 400 }
-      );
-    }
-
-    const durationMinutes = Number(body.durationMinutes ?? 60);
-    if (!Number.isFinite(durationMinutes) || durationMinutes < 15) {
-      return NextResponse.json(
-        { error: 'Duration must be at least 15 minutes' },
-        { status: 400 }
-      );
-    }
-
-    const startMs = Date.parse(body.scheduledStartAt || '');
-    if (Number.isNaN(startMs)) {
-      return NextResponse.json({ error: 'Valid scheduled start time is required' }, { status: 400 });
-    }
+    const startMs = Date.parse(body.scheduledStartAt);
     const startIso = new Date(startMs).toISOString();
     const endIso = new Date(startMs + durationMinutes * 60_000).toISOString();
 
     const result = withTransaction((db) => {
-      const nowIso = new Date().toISOString();
-      const customer = findOrCreateCustomer(db, {
-        fullName: customerName,
-        mobileNumber: customerMobile,
-      });
-
-      const groupId = stationIds.length > 1 ? `bgrp_${crypto.randomUUID().slice(0, 8)}` : null;
-      const created: BookingRecord[] = [];
-
+      const windowError = validateBookingWindow(readPolicies(db), startMs, Date.parse(endIso));
+      if (windowError) return { error: windowError, status: 400 };
       for (const stId of stationIds) {
         const conflict = checkSlotConflict(db, {
           stationId: stId,
@@ -100,6 +69,18 @@ export async function POST(req: NextRequest) {
           };
         }
 
+      }
+
+      const nowIso = new Date().toISOString();
+      const customer = findOrCreateCustomer(db, {
+        fullName: customerName,
+        mobileNumber: customerMobile,
+      });
+
+      const groupId = stationIds.length > 1 ? `bgrp_${crypto.randomUUID().slice(0, 8)}` : null;
+      const created: BookingRecord[] = [];
+
+      for (const stId of stationIds) {
         const st = toPlain<{ id: string; category_id: string; name: string }>(
           db.prepare('SELECT id, category_id, name FROM gaming_stations WHERE id = ?').get(stId)
         )!;
@@ -165,7 +146,7 @@ export async function POST(req: NextRequest) {
         if (row) created.push(row);
       }
 
-      return { ok: true as const, bookings: created };
+      return { ok: true as const, bookings: bookingManagementFields(db, created, auth.staff.role === 'admin' ? 'admin' : 'staff') };
     });
 
     if ('error' in result) {

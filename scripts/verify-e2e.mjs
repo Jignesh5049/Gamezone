@@ -657,7 +657,67 @@ async function runTests() {
   const updatedRec = maintList2.json.records.find((r) => r.id === openSimMaint.id);
   assert.equal(updatedRec?.status, 'completed', 'Restoring station to available must complete maintenance record');
 
-  console.log('9) Verifying all admin & portal web routes render HTTP 200...');
+  console.log('9) Verifying booking policy permissions, configured slots and manual shift routes...');
+  const policyPath = '/api/booking-policy';
+  assert.equal((await reqJson(policyPath, { cookie: custCookie })).status, 401);
+  const policyResponse = await reqJson(policyPath, { cookie: staffCookie });
+  assert.equal(policyResponse.status, 200);
+  const originalPolicy = policyResponse.json.policy;
+  const policy = { ...originalPolicy, booking_customer_shifts: true, booking_slot_interval_minutes: 15 };
+  const savePolicy = (value) => reqJson(policyPath, {
+    method: 'PUT', cookie: staffCookie, body: JSON.stringify(value),
+  });
+  assert.equal((await savePolicy({ ...policy, booking_close_hour: policy.booking_open_hour })).status, 400);
+  assert.equal((await savePolicy(policy)).status, 200);
+
+  const availability = await reqJson(`/api/portal/availability?stationId=stn_ps5_1&date=${tomorrowKey}&duration=60`);
+  assert.equal(availability.status, 200);
+  assert.ok(availability.json.slots.some((slot) => slot.timeHHMM.endsWith(':15')));
+  const firstSlot = availability.json.slots.find((slot) => slot.available);
+  const shiftable = await reqJson('/api/portal/bookings', {
+    method: 'POST', cookie: custCookie,
+    body: JSON.stringify({ stationId: 'stn_ps5_1', durationMinutes: 60, scheduledStartAt: firstSlot.startIso }),
+  });
+  assert.equal(shiftable.status, 201);
+  const originalBooking = shiftable.json.booking;
+  const portalShiftPath = `/api/portal/bookings/${originalBooking.id}/shift`;
+  const adminShiftPath = `/api/bookings/${originalBooking.id}/shift`;
+  assert.equal((await reqJson(portalShiftPath)).status, 401);
+  assert.equal((await reqJson(adminShiftPath, { cookie: custCookie })).status, 401);
+  const options = await reqJson(`${portalShiftPath}?date=${tomorrowKey}`, { cookie: custCookie });
+  assert.equal(options.status, 200);
+  const later = options.json.slots.filter((slot) => slot.available).at(-1);
+  const shiftRequest = {
+    startAt: later.startIso,
+    stationId: originalBooking.station_id,
+    expectedStationId: originalBooking.station_id,
+    expectedStartAt: originalBooking.scheduled_start_at,
+    expectedShiftCount: 0,
+    reason: 'Verified manual rescheduling',
+  };
+  const shift = (path, cookie, value) => reqJson(path, {
+    method: 'POST', cookie, body: JSON.stringify(value),
+  });
+  assert.equal((await shift(portalShiftPath, custCookie, { ...shiftRequest, reason: '' })).status, 400);
+  const attempts = await Promise.all([
+    shift(portalShiftPath, custCookie, shiftRequest),
+    shift(adminShiftPath, staffCookie, shiftRequest),
+  ]);
+  assert.deepEqual(attempts.map((attempt) => attempt.status).sort(), [200, 409]);
+  const shifted = attempts.find((attempt) => attempt.status === 200);
+  assert.ok(shifted.json.shiftId);
+  assert.equal((await shift(adminShiftPath, staffCookie, shiftRequest)).status, 409);
+  const history = await reqJson(adminShiftPath, { cookie: staffCookie });
+  assert.equal(history.json.history[0].id, shifted.json.shiftId);
+  const updated = await reqJson('/api/portal/bookings', { cookie: custCookie });
+  const updatedBooking = updated.json.bookings.find((item) => item.id === originalBooking.id);
+  assert.equal(updatedBooking.booking_code, originalBooking.booking_code);
+  assert.equal(updatedBooking.scheduled_start_at, later.startIso);
+  assert.equal(updatedBooking.scheduled_end_at, later.endIso);
+  assert.equal(updatedBooking.show_up_by, new Date(Date.parse(later.startIso) + policy.booking_grace_minutes * 60_000).toISOString());
+  assert.equal((await savePolicy(originalPolicy)).status, 200);
+
+  console.log('10) Verifying all admin & portal web routes render HTTP 200...');
   const webRoutes = [
     '/',
     '/login',

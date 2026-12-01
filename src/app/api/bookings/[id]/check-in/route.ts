@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
 import { toPlain, withTransaction } from '@/lib/server/db';
+import { validateBookingCheckIn } from '@/lib/server/booking-management';
 import { logActivity, requireStaffAuth } from '@/lib/server/auth';
 import { findOrCreateCustomer, getCustomerFreeBalance } from '@/lib/server/customers';
 import {
@@ -8,7 +10,7 @@ import {
   generateCode,
   getEffectivePricingForStation,
 } from '@/lib/server/queries';
-import type { BookingRecord, SessionRecord, SessionType, StationStatus } from '@/lib/types';
+import type { BookingRecord, SessionRecord, StationStatus } from '@/lib/types';
 
 export async function POST(
   req: NextRequest,
@@ -20,49 +22,20 @@ export async function POST(
   const { id } = await ctx.params;
 
   try {
-    let sessionType: SessionType = 'paid';
-    let freeMinutesToUse = 0;
-    try {
-      const body = (await req.json()) as {
-        sessionType?: SessionType;
-        freeMinutesToUse?: number;
-      };
-      if (body.sessionType === 'free_reward') {
-        sessionType = 'free_reward';
-        freeMinutesToUse = Number(body.freeMinutesToUse ?? 0);
-      }
-    } catch {
-      // Optional JSON body
-    }
+    const raw = await req.text();
+    const input = z.object({
+      sessionType: z.enum(['paid', 'free_reward']).default('paid'),
+      freeMinutesToUse: z.number().int().min(0).max(1440).default(0),
+      lateArrivalConfirmed: z.boolean().default(false),
+    }).safeParse(raw ? await new Response(raw).json().catch(() => null) : {});
+    if (!input.success) return NextResponse.json({ error: 'Invalid check-in options' }, { status: 400 });
+    const { sessionType, freeMinutesToUse, lateArrivalConfirmed } = input.data;
 
     const result = withTransaction((db) => {
       const booking = toPlain<BookingRecord>(
         db.prepare('SELECT * FROM bookings WHERE id = ?').get(id)
       );
       if (!booking) return { error: 'Booking not found', status: 404 as const };
-
-      if (booking.status === 'checked_in' || booking.session_id) {
-        return {
-          error: 'Booking has already been checked in',
-          status: 409 as const,
-        };
-      }
-      if (booking.status !== 'confirmed' && booking.status !== 'pending') {
-        return {
-          error: `Cannot check in a booking with status "${booking.status}"`,
-          status: 409 as const,
-        };
-      }
-
-      const existingSessionForBooking = db
-        .prepare('SELECT 1 FROM sessions WHERE booking_id = ?')
-        .get(booking.id);
-      if (existingSessionForBooking) {
-        return {
-          error: 'A session already exists for this booking',
-          status: 409 as const,
-        };
-      }
 
       const station = toPlain<{
         id: string;
@@ -93,6 +66,18 @@ export async function POST(
       }
 
       const nowIso = new Date().toISOString();
+
+      const requestedDuration = (sessionType === 'free_reward' && freeMinutesToUse) || booking.duration_minutes;
+      const checkInError = validateBookingCheckIn(db, booking, nowIso, requestedDuration, lateArrivalConfirmed);
+      if (checkInError) return { error: checkInError, status: 409 };
+
+      if (sessionType === 'free_reward') {
+        if (!booking.customer_id) return { error: 'Customer profile required to redeem free gameplay', status: 400 };
+        const balance = getCustomerFreeBalance(db, booking.customer_id);
+        if (requestedDuration > balance.availableMinutes) {
+          return { error: `Only ${balance.availableMinutes} free minutes available`, status: 400 };
+        }
+      }
 
       // Identify existing customer profile or link without creating duplicates
       let customerId = booking.customer_id;
@@ -129,27 +114,8 @@ export async function POST(
         }
       }
 
-      let plannedDuration = booking.duration_minutes;
-      let freeAllocated = 0;
-
-      if (sessionType === 'free_reward') {
-        if (!customerId) {
-          return {
-            error: 'Customer profile required to redeem free loyalty hours',
-            status: 400 as const,
-          };
-        }
-        const balance = getCustomerFreeBalance(db, customerId);
-        const desired = freeMinutesToUse > 0 ? freeMinutesToUse : booking.duration_minutes;
-        if (desired > balance.availableMinutes) {
-          return {
-            error: `Only ${balance.availableMinutes} free minutes available`,
-            status: 400 as const,
-          };
-        }
-        plannedDuration = desired;
-        freeAllocated = desired;
-      }
+      const plannedDuration = requestedDuration;
+      const freeAllocated = sessionType === 'free_reward' ? requestedDuration : 0;
 
       const rule = getEffectivePricingForStation(db, station.id, station.category_id);
       const rate30 = sessionType === 'free_reward' ? 0 : (rule?.rate_30min ?? 100);
@@ -254,6 +220,7 @@ export async function POST(
         entityType: 'booking',
         entityId: booking.id,
         summary: `Checked in ${booking.booking_code} (${customerName}) -> ${sessionCode} on ${station.name}`,
+        metadata: { lateArrivalConfirmed },
         createdAt: nowIso,
       });
 

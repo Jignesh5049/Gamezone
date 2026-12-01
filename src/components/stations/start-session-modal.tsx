@@ -237,7 +237,7 @@ function StartSessionModalBody({
   };
 
   const monthlyPct = matchedCustomer
-    ? Math.min(100, Math.round((matchedCustomer.current_month_paid_minutes / 420) * 100))
+    ? Math.min(100, Math.round((matchedCustomer.current_month_paid_minutes / matchedCustomer.loyalty_target_minutes) * 100))
     : 0;
 
   return (
@@ -347,7 +347,7 @@ function StartSessionModalBody({
                         <div>
                           <div className="text-[#707973]">Monthly progress (IST)</div>
                           <div className="font-mono font-medium text-[#1E2420] tabular-nums mt-0.5">
-                            {formatHoursDecimal(matchedCustomer.current_month_paid_minutes)} / 7 hrs ({monthlyPct}%)
+                            {formatHoursDecimal(matchedCustomer.current_month_paid_minutes)} / {formatHoursDecimal(matchedCustomer.loyalty_target_minutes)} hrs ({monthlyPct}%)
                           </div>
                           <div className="mt-1.5 h-1.5 w-full rounded-full bg-[#1E2420]/10 overflow-hidden">
                             <div
@@ -693,7 +693,7 @@ function StartSessionModalBody({
                 </div>
                 {sessionType === 'free_reward' ? (
                   <Badge tone="amber" className="mt-1.5">
-                    Does not count to next 7h
+                    Free play earns no loyalty progress
                   </Badge>
                 ) : (
                   selectedStations.some(

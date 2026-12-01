@@ -190,7 +190,7 @@ export default function CustomersPage() {
                 customers.map((c) => {
                   const pct = Math.min(
                     100,
-                    Math.round((c.current_month_paid_minutes / 420) * 100)
+                    Math.round((c.current_month_paid_minutes / c.loyalty_target_minutes) * 100)
                   );
                   return (
                     <tr
@@ -220,7 +220,7 @@ export default function CustomersPage() {
                       </td>
                       <td className="px-4 py-3 min-w-[130px]">
                         <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
-                          <span>{formatHoursDecimal(c.current_month_paid_minutes)} / 7h</span>
+                          <span>{formatHoursDecimal(c.current_month_paid_minutes)} / {formatHoursDecimal(c.loyalty_target_minutes)}h</span>
                           <span>{pct}%</span>
                         </div>
                         <div className="mt-1 h-1.5 w-full rounded-full bg-[#1E2420]/10 overflow-hidden">

@@ -42,7 +42,7 @@ export default function PortalRewardsPage() {
             Sign in to view your Loyalty Rewards
           </h1>
           <p className="text-xs text-[#525B55]">
-            Track your 7-hour monthly progress and redeem your 3 free gameplay hours
+            Track your monthly gameplay and redeem earned rewards
           </p>
           <Link href="/book/login?next=/book/rewards">
             <Button size="lg">Customer Login / Register</Button>
@@ -57,6 +57,7 @@ export default function PortalRewardsPage() {
   }
 
   const paidHrs = formatHoursDecimal(rewardsData.monthlyPaidMinutes);
+  const rewardHrs = formatHoursDecimal(rewardsData.rewardMinutes);
   const targetHrs = formatHoursDecimal(rewardsData.targetMinutes);
   const remainingHrs = formatHoursDecimal(rewardsData.minutesRemainingToNextReward);
 
@@ -67,7 +68,7 @@ export default function PortalRewardsPage() {
           My loyalty rewards
         </h1>
         <p className="text-sm text-[#525B55] mt-1">
-          Play 7 paid hours in a calendar month (IST) to earn 3 free hours on any station
+          Play {targetHrs}h in a calendar month (IST) to earn {rewardHrs}h free on any station
         </p>
       </div>
 
@@ -80,7 +81,7 @@ export default function PortalRewardsPage() {
               (Asia/Kolkata). Earned &amp; unused free hours never expire.
             </span>
           </div>
-          <Badge tone="green">7h Paid = 3h Free · 14h = 6h · 21h = 9h</Badge>
+          <Badge tone="green">{targetHrs}h paid earns {rewardHrs}h free</Badge>
         </div>
       </Card>
 
@@ -128,8 +129,8 @@ export default function PortalRewardsPage() {
 
           <p className="text-xs text-[#525B55]">
             {rewardsData.milestonesUnlockedThisMonth > 0 && rewardsData.progressPercent === 100
-              ? 'Milestone completed — play another 7 hours this month to earn 3 more free hours'
-              : `${remainingHrs} hours remaining until your next 3-hour reward`}
+              ? `Milestone completed. Play another ${targetHrs}h this month to earn ${rewardHrs}h free.`
+              : `${remainingHrs}h remaining until your next reward of ${rewardHrs}h`}
           </p>
         </Card>
 
@@ -187,7 +188,7 @@ export default function PortalRewardsPage() {
                 {rewardsData.rewards.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-4 py-8 text-center text-[#707973]">
-                      Complete 7 paid hours in a month to earn your first 3 free hours
+                      Play {targetHrs}h in a month to earn your first {rewardHrs}h free
                     </td>
                   </tr>
                 ) : (

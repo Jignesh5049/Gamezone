@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { Award } from 'lucide-react';
 import { apiFetch, ApiError } from '@/lib/api-client';
-import { computeSessionMetrics } from '@/lib/timer';
+import { computeSessionMetrics, formatMinutesReadable } from '@/lib/timer';
 import { playAlertChime } from '@/lib/sound';
 import type { BootstrapPayload, LoyaltyRewardRecord, ReceiptData } from '@/lib/types';
 
@@ -90,10 +90,10 @@ export function GameZoneProvider({ children }: { children: React.ReactNode }) {
   const celebrateRewards = React.useCallback(
     (rewards: LoyaltyRewardRecord[], customerName?: string | null) => {
       if (!rewards || rewards.length === 0) return;
-      const totalHrs = rewards.reduce((s, r) => s + r.awarded_minutes, 0) / 60;
+      const totalMinutes = rewards.reduce((sum, reward) => sum + reward.awarded_minutes, 0);
       const who = customerName || rewards[0]?.customer_name || 'Customer';
       notify(
-        `Reward earned: ${who} completed 7 paid hours and received ${totalHrs} free gameplay hours`,
+        `${who} earned ${formatMinutesReadable(totalMinutes)} of free gameplay`,
         'celebration'
       );
     },

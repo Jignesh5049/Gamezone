@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { ShiftModal } from '@/components/bookings/shift-modal';
 import Link from 'next/link';
 import { CalendarCheck, CalendarPlus, LogIn, XCircle } from 'lucide-react';
 import { Card } from '@/components/ui/card';
@@ -8,12 +9,13 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useCustomerPortal } from '@/context/customer-portal-context';
 import { apiFetch } from '@/lib/api-client';
-import { formatISTDate, formatISTTime } from '@/lib/timezone';
+import { formatISTDate, formatISTDateTime, formatISTTime } from '@/lib/timezone';
 import { formatINR } from '@/lib/utils';
 import type { BookingRecord } from '@/lib/types';
 
 export default function PortalMyBookingsPage() {
   const { customer, loading: authLoading, notify } = useCustomerPortal();
+  const [shiftBooking, setShiftBooking] = React.useState<BookingRecord | null>(null);
   const [bookings, setBookings] = React.useState<BookingRecord[]>([]);
   const [cutoffMinutes, setCutoffMinutes] = React.useState(30);
   const [loading, setLoading] = React.useState(true);
@@ -127,6 +129,9 @@ export default function PortalMyBookingsPage() {
               (b.status === 'pending' || b.status === 'confirmed') &&
               Date.parse(b.scheduled_start_at) - nowMs >= cutoffMinutes * 60_000;
 
+            const isLate = (b.status === 'pending' || b.status === 'confirmed') &&
+              Boolean(b.show_up_by && nowMs > Date.parse(b.show_up_by));
+
             return (
               <Card key={b.id} className="p-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -156,12 +161,20 @@ export default function PortalMyBookingsPage() {
                       {formatISTTime(b.scheduled_end_at)} IST · {b.duration_minutes}m ·{' '}
                       {b.player_count} {b.player_count === 1 ? 'Player' : 'Players'}
                     </div>
+                    {b.show_up_by && <p className="text-xs">Show up by {formatISTDateTime(b.show_up_by)} IST</p>}
+                    {b.checked_in_at && <p className="text-xs">Checked in {formatISTDateTime(b.checked_in_at)} IST</p>}
+                    {isLate && <p className="text-xs text-[#A74438]">Grace period elapsed. {b.can_shift ? 'Reschedule or contact the booking desk.' : 'Contact the booking desk to resolve your booking.'}</p>}
                   </div>
 
                   <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2">
                     <div className="font-mono text-lg font-medium text-[#1E2420] tabular-nums">
                       {formatINR(b.estimated_price)}
                     </div>
+                    {(b.can_shift || !!b.shift_count) && (
+                      <Button size="xs" variant="outline" onClick={() => setShiftBooking(b)}>
+                        {b.can_shift ? 'Reschedule' : 'Shift history'}
+                      </Button>
+                    )}
                     {(b.status === 'pending' || b.status === 'confirmed') && (
                       <Button
                         size="xs"
@@ -185,6 +198,12 @@ export default function PortalMyBookingsPage() {
           })}
         </div>
       )}
+      {shiftBooking && <ShiftModal key={shiftBooking.id} portal booking={shiftBooking}
+        onClose={() => setShiftBooking(null)} onShifted={() => {
+          setShiftBooking(null);
+          void loadBookings();
+          notify('Booking rescheduled', 'success');
+        }} />}
     </div>
   );
 }

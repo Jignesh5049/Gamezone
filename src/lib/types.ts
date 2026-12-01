@@ -163,6 +163,8 @@ export interface CustomerProfileSummary {
   free_minutes_reserved: number;
   remaining_free_minutes: number;
   current_month_key: string;
+  loyalty_target_minutes: number;
+  loyalty_reward_minutes: number;
   current_month_paid_minutes: number;
   current_month_milestones: number;
   loyalty_status: CustomerLoyaltyStatus;
@@ -282,6 +284,10 @@ export interface PaymentRecord {
 export interface BookingRecord {
   id: string;
   booking_code: string;
+  show_up_by?: string;
+  checked_in_at?: string;
+  can_shift?: boolean;
+  shift_count?: number;
   group_booking_id: string | null;
   station_id: string;
   customer_id: string | null;
@@ -324,6 +330,7 @@ export interface AvailabilitySlot {
   timeHHMM: string;
   label: string;
   available: boolean;
+  continuousMinutes?: number;
   reason?: 'past' | 'booked' | 'occupied' | 'maintenance';
 }
 
@@ -336,6 +343,7 @@ export interface PortalStation {
   equipment_model: string | null;
   rate_30min: number;
   rate_60min: number;
+  offer_discount_percent: number;
   active_session_ends_at: string | null;
 }
 
